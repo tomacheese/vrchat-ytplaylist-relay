@@ -8,9 +8,10 @@
 ARG DENO_VERSION=2.9.8
 FROM denoland/deno:bin-${DENO_VERSION} AS deno
 
-FROM node:24-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 
-RUN corepack enable
+# Node.js 25+ no longer bundles corepack, so install it explicitly before enabling it.
+RUN npm install -g corepack@0.36.0 && corepack enable
 
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -20,7 +21,7 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN pnpm run build
 
-FROM node:24-bookworm-slim AS runtime
+FROM node:26-bookworm-slim AS runtime
 
 # ffmpeg: required in "proxy" mode to merge video (DASH) + audio (DASH) into mp4.
 # ca-certificates: needed for yt-dlp / Node HTTPS. curl: used to fetch the yt-dlp standalone binary.
@@ -45,7 +46,8 @@ RUN case "${TARGETARCH}" in \
 
 COPY --from=deno /deno /usr/local/bin/deno
 
-RUN corepack enable
+# Node.js 25+ no longer bundles corepack, so install it explicitly before enabling it.
+RUN npm install -g corepack@0.36.0 && corepack enable
 
 WORKDIR /app
 ENV NODE_ENV=production
