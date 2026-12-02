@@ -94,16 +94,17 @@ function extractHlsMasterManifestUrl(
     if (typeof vcodec === 'string' && vcodec.startsWith('avc1')) hasAvc1 = true
 
     if (
-      acodec !== 'none' &&
-      typeof url === 'string' &&
-      typeof height === 'number' &&
-      typeof vcodec === 'string' &&
-      vcodec.startsWith('avc1') &&
-      height > bestAvc1Height
+      acodec === 'none' ||
+      typeof url !== 'string' ||
+      typeof height !== 'number' ||
+      typeof vcodec !== 'string' ||
+      !vcodec.startsWith('avc1') ||
+      height <= bestAvc1Height
     ) {
-      bestAvc1Url = url
-      bestAvc1Height = height
+      continue
     }
+    bestAvc1Url = url
+    bestAvc1Height = height
   }
 
   if (

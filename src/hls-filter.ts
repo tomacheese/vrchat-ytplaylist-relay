@@ -60,7 +60,7 @@ export function filterAvc1Master(
     const line = lines[i]
     if (!line.startsWith('#EXT-X-STREAM-INF:')) continue
     const codecs = attr(line, 'CODECS')?.split(',') ?? []
-    if (codecs.every((c) => !c.trim().startsWith('avc1'))) continue
+    if (codecs.every((c) => !c.trimStart().startsWith('avc1'))) continue
     const uri = toHttpsUrl(lines[i + 1], baseUrl)
     if (uri === null) continue
 
@@ -70,7 +70,7 @@ export function filterAvc1Master(
     const media = group === null ? [] : (audioMedia.get(group) ?? [])
     const hasAudio =
       group === null
-        ? codecs.some((c) => c.trim().startsWith('mp4a'))
+        ? codecs.some((c) => c.trimStart().startsWith('mp4a'))
         : media.length > 0
     if (!hasAudio) continue
 
@@ -84,9 +84,9 @@ export function filterAvc1Master(
       best = { info: line, uri, media, height, bandwidth }
     }
   }
-  if (best === null) return null
-
-  return ['#EXTM3U', ...best.media, best.info, best.uri, ''].join('\n')
+  return best === null
+    ? null
+    : ['#EXTM3U', ...best.media, best.info, best.uri, ''].join('\n')
 }
 
 /**

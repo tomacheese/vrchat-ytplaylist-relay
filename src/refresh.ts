@@ -90,25 +90,23 @@ function startRelayWarmups(config: AppConfig): void {
           ytdlpPath: config.ytdlpPath,
           timeoutMs: config.ytdlpTimeoutMs,
           cacheTtlMs: config.manifestCacheTtlMs,
-        }).then(
-          () => {
+        })
+          .then(() => {
             logger.info('relay.warmup.completed', 'Relay warm-up completed', {
               playlist_id: warmup.playlistId,
               video_id: warmup.videoId,
               duration_ms: Math.round(performance.now() - startedAt),
             })
-            finishWarmup()
-          },
-          (err: unknown) => {
+          })
+          .catch((err: unknown) => {
             logger.warn('relay.warmup.failed', 'Relay warm-up failed', {
               playlist_id: warmup.playlistId,
               video_id: warmup.videoId,
               duration_ms: Math.round(performance.now() - startedAt),
               error: err instanceof Error ? err : new Error(String(err)),
             })
-            finishWarmup()
-          }
-        )
+          })
+          .finally(finishWarmup)
       }
     )
   }
@@ -313,10 +311,9 @@ export async function refreshPlaylist(
  * because the `pnpm refresh` CLI runs in a separate process from the server and shares no memory.
  */
 function refreshAllTargets(config: AppConfig): string[] {
-  if (config.playlists.length > 0) {
-    return config.playlists.map((entry) => entry.playlistId)
-  }
-  return listKnownPlaylistIds(config.dataDir)
+  return config.playlists.length > 0
+    ? config.playlists.map((entry) => entry.playlistId)
+    : listKnownPlaylistIds(config.dataDir)
 }
 
 /**
@@ -328,9 +325,11 @@ export async function refreshAll(
   config: AppConfig,
   options: { warmRelayVideos?: boolean } = {}
 ): Promise<RefreshResult[]> {
+  // Run sequentially to avoid spawning many yt-dlp processes at once and hitting YouTube rate limits.
+  // Array.fromAsync is not in the ES2024 `lib` typings, so it cannot be used here.
   const results: RefreshResult[] = []
+  // eslint-disable-next-line unicorn/prefer-array-from-async
   for (const playlistId of refreshAllTargets(config)) {
-    // Run sequentially to avoid spawning many yt-dlp processes at once and hitting YouTube rate limits.
     results.push(await refreshPlaylist(config, playlistId, options))
   }
   return results
@@ -406,10 +405,9 @@ export async function resolveVideoIdForPosition(
     state?.lastRefreshAt !== undefined &&
     Date.now() - state.lastRefreshAt < config.manifestCacheTtlMs
   if (recentlyRefreshed) {
-    if (!state.lastRefreshOk && state.lastError) {
-      return { error: state.lastError, reason: 'refresh_failed' }
-    }
-    return { error: 'unknown position', reason: 'not_found' }
+    return !state.lastRefreshOk && state.lastError
+      ? { error: state.lastError, reason: 'refresh_failed' }
+      : { error: 'unknown position', reason: 'not_found' }
   }
 
   const result = await refreshPlaylist(config, playlistId)
@@ -419,10 +417,9 @@ export async function resolveVideoIdForPosition(
 
   const refreshed = loadSlotState(config.dataDir, playlistId)
   const refreshedVideoId = refreshed?.slotToVideoId[String(position)]
-  if (!refreshedVideoId) {
-    return { error: 'unknown position', reason: 'not_found' }
-  }
-  return { videoId: refreshedVideoId }
+  return refreshedVideoId
+    ? { videoId: refreshedVideoId }
+    : { error: 'unknown position', reason: 'not_found' }
 }
 
 /** Peeks at the cached Manifest without running yt-dlp (for `/health` trackCount). */

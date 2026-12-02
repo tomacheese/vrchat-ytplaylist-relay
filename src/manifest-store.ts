@@ -110,8 +110,9 @@ export function loadSlotState(
   playlistId: string
 ): SlotAllocationState | null {
   const file = slotStatePath(dataDir, playlistId)
-  if (!fs.existsSync(file)) return null
-  return JSON.parse(fs.readFileSync(file, 'utf8')) as SlotAllocationState
+  return fs.existsSync(file)
+    ? (JSON.parse(fs.readFileSync(file, 'utf8')) as SlotAllocationState)
+    : null
 }
 
 /** Persists the Position Pool state atomically. */
@@ -227,11 +228,12 @@ export function buildManifest(
  * `decodeURIComponent`). Returns an empty array if dataDir itself does not exist yet.
  */
 export function listKnownPlaylistIds(dataDir: string): string[] {
-  if (!fs.existsSync(dataDir)) return []
-  return fs
-    .readdirSync(dataDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => decodeURIComponent(entry.name))
+  return fs.existsSync(dataDir)
+    ? fs
+        .readdirSync(dataDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => decodeURIComponent(entry.name))
+    : []
 }
 
 /** Records a Refresh failure in the Position Pool state (slot mappings and generation are left unchanged). */
