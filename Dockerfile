@@ -8,10 +8,12 @@
 ARG DENO_VERSION=2.9.8
 FROM denoland/deno:bin-${DENO_VERSION} AS deno
 
+FROM ghcr.io/pnpm/pnpm:12.24.0 AS pnpm
+
 FROM node:26-bookworm-slim AS build
 
-# Node.js 25+ no longer bundles corepack, so install it explicitly before enabling it.
-RUN npm install -g corepack@0.36.0 && corepack enable
+COPY --from=pnpm /opt/pnpm /opt/pnpm
+RUN ln -s /opt/pnpm/pnpm /usr/local/bin/pnpm
 
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -46,8 +48,8 @@ RUN case "${TARGETARCH}" in \
 
 COPY --from=deno /deno /usr/local/bin/deno
 
-# Node.js 25+ no longer bundles corepack, so install it explicitly before enabling it.
-RUN npm install -g corepack@0.36.0 && corepack enable
+COPY --from=pnpm /opt/pnpm /opt/pnpm
+RUN ln -s /opt/pnpm/pnpm /usr/local/bin/pnpm
 
 WORKDIR /app
 ENV NODE_ENV=production
