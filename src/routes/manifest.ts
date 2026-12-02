@@ -22,10 +22,10 @@ export function manifestRouter(config: AppConfig): Router {
     // The function passed to the Router is not async; errors are handled by .catch(next) at the end of the
     // Promise chain (Express 4 handlers are expected to return void; avoids no-misused-promises).
     getManifestForClient(config, playlistId)
-      .then(({ manifest, error }) => {
+      .then(({ manifest, error = 'manifest not available yet' }) => {
         if (!manifest) {
           // Never fetched successfully yet. The World can just keep "the current Playlist", so signal it explicitly with 503.
-          res.status(503).json({ error: error ?? 'manifest not available yet' })
+          res.status(503).json({ error })
           return
         }
         res.status(200).json(manifest)

@@ -13,8 +13,10 @@ function timingSafeEqualString(actual: string, expected: string): boolean {
   const expectedBuf = Buffer.from(expected)
   // crypto.timingSafeEqual throws when buffer lengths differ, so treat a length mismatch as false
   // up front (this leaks timing asymmetrically, which is acceptable in practice).
-  if (actualBuf.length !== expectedBuf.length) return false
-  return crypto.timingSafeEqual(actualBuf, expectedBuf)
+  return (
+    actualBuf.length === expectedBuf.length &&
+    crypto.timingSafeEqual(actualBuf, expectedBuf)
+  )
 }
 
 /**

@@ -116,6 +116,14 @@ function readServerConfig(configPath: string): ServerConfig {
   return parsed
 }
 
+/** Type guard: whether `value` is one of `allowed` (keeps the literal-union narrowing that `.includes()` loses). */
+function isOneOf<T extends string>(
+  allowed: readonly T[],
+  value: string
+): value is T {
+  return (allowed as readonly string[]).includes(value)
+}
+
 function readMediaDeliveryMode(
   overrides: Partial<AppConfig>
 ): 'redirect' | 'relay' | 'relay-redirect' | 'proxy' | 'hybrid' {
@@ -125,11 +133,10 @@ function readMediaDeliveryMode(
     // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
     (process.env.MEDIA_DELIVERY_MODE?.trim() || 'redirect')
   if (
-    raw !== 'redirect' &&
-    raw !== 'relay' &&
-    raw !== 'relay-redirect' &&
-    raw !== 'proxy' &&
-    raw !== 'hybrid'
+    !isOneOf(
+      ['redirect', 'relay', 'relay-redirect', 'proxy', 'hybrid'] as const,
+      raw
+    )
   ) {
     throw new Error(
       `MEDIA_DELIVERY_MODE must be "redirect", "relay", "relay-redirect", "proxy" or "hybrid" (got: ${raw})`
@@ -147,10 +154,7 @@ function readLiveDeliveryMode(
     // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
     (process.env.LIVE_DELIVERY_MODE?.trim() || 'redirect')
   if (
-    raw !== 'redirect' &&
-    raw !== 'relay' &&
-    raw !== 'relay-redirect' &&
-    raw !== 'proxy'
+    !isOneOf(['redirect', 'relay', 'relay-redirect', 'proxy'] as const, raw)
   ) {
     throw new Error(
       `LIVE_DELIVERY_MODE must be "redirect", "relay", "relay-redirect" or "proxy" (got: ${raw})`
@@ -339,9 +343,9 @@ export function isPlaylistAllowed(
   config: AppConfig,
   playlistId: string
 ): boolean {
-  if (!PLAYLIST_ID_PATTERN.test(playlistId)) return false
   return (
-    config.playlists.length === 0 ||
-    config.playlists.some((p) => p.playlistId === playlistId)
+    PLAYLIST_ID_PATTERN.test(playlistId) &&
+    (config.playlists.length === 0 ||
+      config.playlists.some((p) => p.playlistId === playlistId))
   )
 }

@@ -15,7 +15,7 @@ function parseLogRecord(line: string): Record<string, unknown> {
 
 /** Fake ffmpeg: concatenates the input files into the last-argument output file and exits successfully. */
 const spawnMock = vi.fn((_cmd: string, args: string[]) => {
-  const inputs = args.flatMap((a, i) => (args[i - 1] === '-i' ? [a] : []))
+  const inputs = args.filter((_a, i) => args[i - 1] === '-i')
   const out = args.at(-1) ?? ''
   fs.writeFileSync(out, Buffer.concat(inputs.map((f) => fs.readFileSync(f))))
   // eslint-disable-next-line unicorn/prefer-event-target

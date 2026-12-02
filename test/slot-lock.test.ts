@@ -7,6 +7,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'vitest'
 import { loadSlotState, withSlotStateLock } from '../src/manifest-store'
 
+const LOCK_PLAYLIST_ID = 'PLlock'
+
 function tempDataDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-lock-test-'))
 }
@@ -17,7 +19,6 @@ function lockPathFor(dataDir: string, playlistId: string): string {
 
 function runWorker(
   dataDir: string,
-  playlistId: string,
   prefix: string,
   count: number
 ): Promise<number | null> {
@@ -34,7 +35,7 @@ function runWorker(
         'tsx',
         workerPath,
         dataDir,
-        playlistId,
+        LOCK_PLAYLIST_ID,
         prefix,
         String(count),
       ],
@@ -52,12 +53,12 @@ test('concurrent processes keep every slot assignment', async () => {
   const count = 50
 
   const codes = await Promise.all([
-    runWorker(dataDir, 'PLlock', 'a', count),
-    runWorker(dataDir, 'PLlock', 'b', count),
+    runWorker(dataDir, 'a', count),
+    runWorker(dataDir, 'b', count),
   ])
 
   assert.deepEqual(codes, [0, 0])
-  const state = loadSlotState(dataDir, 'PLlock')
+  const state = loadSlotState(dataDir, LOCK_PLAYLIST_ID)
   assert.ok(state)
   const ids = Object.keys(state.videoIdToSlot)
   assert.equal(ids.length, count * 2)

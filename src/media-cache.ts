@@ -138,8 +138,7 @@ function hasCompletedEntry(
   meta: CacheEntryMeta | null,
   filePath: string
 ): meta is CacheEntryMeta {
-  if (!meta) return false
-  return fs.existsSync(filePath)
+  return meta !== null && fs.existsSync(filePath)
 }
 
 function isFresh(
@@ -148,8 +147,7 @@ function isFresh(
   ttlMs: number,
   now: number
 ): meta is CacheEntryMeta {
-  if (!hasCompletedEntry(meta, filePath)) return false
-  return now - meta.downloadedAt < ttlMs
+  return hasCompletedEntry(meta, filePath) && now - meta.downloadedAt < ttlMs
 }
 
 /**
@@ -274,8 +272,7 @@ export async function getOrDownload(
   videoId: string
 ): Promise<string> {
   const fresh = peekFreshCache(config, videoId)
-  if (fresh) return fresh
-  return downloadAndCache(config, videoId)
+  return fresh ?? downloadAndCache(config, videoId)
 }
 
 /**

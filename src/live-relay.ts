@@ -423,18 +423,17 @@ async function startLiveRelay(
     })
     signalStartupFailure(err)
     signalExited()
-    if (relays.get(videoId) === state) {
-      relays.delete(videoId)
-      fs.promises
-        .rm(outDir, { recursive: true, force: true })
-        .catch((error: unknown) => {
-          logger.warn(
-            'relay.live.cleanup.failed',
-            'Failed to remove live relay files',
-            { video_id: videoId, error }
-          )
-        })
-    }
+    if (relays.get(videoId) !== state) return
+    relays.delete(videoId)
+    fs.promises
+      .rm(outDir, { recursive: true, force: true })
+      .catch((error: unknown) => {
+        logger.warn(
+          'relay.live.cleanup.failed',
+          'Failed to remove live relay files',
+          { video_id: videoId, error }
+        )
+      })
   })
 
   ffmpegProcess.on('close', (code) => {
