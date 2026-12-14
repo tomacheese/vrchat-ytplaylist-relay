@@ -32,6 +32,12 @@ interface VodRelayState {
   audioStarts: number[]
   done: Set<number>
   inflight: Map<number, Promise<string>>
+  prefetchWindow: number
+  prefetchConcurrency: number
+  /** Segment indices waiting for a prefetch slot, nearest first. */
+  prefetchQueue: number[]
+  /** Prefetch productions in flight; the explicitly requested segment is not counted. */
+  prefetchRunning: number
   /** Total size of muxed segments (bytes). */
   bytes: number
   lastAccessedAt: number
@@ -252,6 +258,7 @@ export function stopVodRelay(videoId: string): Promise<void> {
   const state = vods.get(videoId)
   if (!state) return stopping.get(videoId) ?? Promise.resolve()
   vods.delete(videoId)
+  state.prefetchQueue.length = 0
   const done = (async () => {
     await Promise.allSettled(state.inflight.values())
     await fs.promises.rm(state.outDir, { recursive: true, force: true })
@@ -268,9 +275,38 @@ export function stopVodRelay(videoId: string): Promise<void> {
   return done
 }
 
+/** Starts queued prefetches while a slot is free, skipping segments that are already produced or in flight. */
+function pumpPrefetch(videoId: string, state: VodRelayState): void {
+  while (state.prefetchRunning < state.prefetchConcurrency) {
+    const k = state.prefetchQueue.shift()
+    if (k === undefined) return
+    if (state.done.has(k) || state.inflight.has(k)) continue
+    state.prefetchRunning++
+    getSegment(state, k)
+      .catch((err: unknown) => {
+        logger.warn(
+          'relay.vod.segment.prefetch_failed',
+          'VOD relay segment prefetch failed',
+          {
+            video_id: videoId,
+            segment_index: k,
+            operation_id: state.operationId,
+            error: err instanceof Error ? err : new Error(String(err)),
+          }
+        )
+      })
+      .finally(() => {
+        state.prefetchRunning--
+        pumpPrefetch(videoId, state)
+      })
+  }
+}
+
 /**
  * Returns the path of VOD segment `index`, or null if there is no relay or the index is out of range.
- * Prefetches the next segment in the background to hide latency during continuous playback.
+ * Also prefetches the following `prefetchWindow` segments in the background, at most `prefetchConcurrency` at a time.
+ * The requested segment never waits for a prefetch slot, and each request replaces the not-yet-started window,
+ * so a seek isn't delayed by prefetching for the previous position.
  */
 export async function ensureVodSegment(
   videoId: string,
@@ -278,9 +314,19 @@ export async function ensureVodSegment(
 ): Promise<string | null> {
   const state = vods.get(videoId)
   if (!state || index >= state.video.segments.length) return null
+  const last = Math.min(
+    index + state.prefetchWindow,
+    state.video.segments.length - 1
+  )
+  state.prefetchQueue = Array.from(
+    { length: Math.max(0, last - index) },
+    (_, i) => index + 1 + i
+  ).filter((k) => !state.done.has(k) && !state.inflight.has(k))
+  const requested = getSegment(state, index)
+  pumpPrefetch(videoId, state)
   let file: string
   try {
-    file = await getSegment(state, index)
+    file = await requested
   } catch (err) {
     logger.error('relay.vod.segment.failed', 'Failed to prepare VOD segment', {
       video_id: videoId,
@@ -303,20 +349,6 @@ export async function ensureVodSegment(
       })
     }
     throw err
-  }
-  if (index + 1 < state.video.segments.length && vods.get(videoId) === state) {
-    getSegment(state, index + 1).catch((err: unknown) => {
-      logger.warn(
-        'relay.vod.segment.prefetch_failed',
-        'VOD relay segment prefetch failed',
-        {
-          video_id: videoId,
-          segment_index: index + 1,
-          operation_id: state.operationId,
-          error: err instanceof Error ? err : new Error(String(err)),
-        }
-      )
-    })
   }
   return file
 }
@@ -436,6 +468,10 @@ export async function ensureVodRelay(
       audioStarts: segmentStarts(audio.segments),
       done: new Set(),
       inflight: new Map(),
+      prefetchWindow: config.vodPrefetchWindow,
+      prefetchConcurrency: config.vodPrefetchConcurrency,
+      prefetchQueue: [],
+      prefetchRunning: 0,
       bytes: 0,
       lastAccessedAt: Date.now(),
     }

@@ -73,6 +73,8 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     liveRelayOutDir: cacheDir ?? '',
     liveRelayIdleTtlMs: 5 * 60 * 1000,
     liveRelayMaxBytes: 10 * 1024 * 1024 * 1024,
+    vodPrefetchWindow: 4,
+    vodPrefetchConcurrency: 3,
     mediaMaxHeight: 1080,
     mediaCacheDir: cacheDir ?? '',
     mediaCacheMaxBytes: 10 * 1024 * 1024 * 1024,
