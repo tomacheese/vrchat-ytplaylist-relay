@@ -173,8 +173,8 @@ function runFfmpeg(args: string[]): Promise<void> {
 /**
  * Fetches video and audio segment k and muxes them into one MPEG-TS with `-c copy`.
  * YouTube audio segments start at time 0, so the playlist start time is supplied instead.
- * EXTINF rounding can differ between video and audio per segment, so `-itsoffset` is set per
- * input from each stream's own cumulative start (`videoStarts`/`audioStarts`).
+ * The output is shifted once with `-output_ts_offset`: an absolute `-itsoffset` on the MPEG-TS video input is not reliably honored.
+ * Only the video/audio EXTINF rounding difference stays on the audio input's `-itsoffset`.
  * For fMP4, the init segment is prepended.
  */
 async function produceSegment(
@@ -200,12 +200,10 @@ async function produceSegment(
       ),
     ])
     await runFfmpeg([
-      '-itsoffset',
-      state.videoStarts[k].toFixed(3),
       '-i',
       videoSrc,
       '-itsoffset',
-      state.audioStarts[k].toFixed(3),
+      (state.audioStarts[k] - state.videoStarts[k]).toFixed(3),
       '-i',
       audioSrc,
       '-map',
@@ -216,6 +214,8 @@ async function produceSegment(
       'copy',
       '-f',
       'mpegts',
+      '-output_ts_offset',
+      state.videoStarts[k].toFixed(3),
       '-muxdelay',
       '0',
       '-muxpreload',

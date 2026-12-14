@@ -29,6 +29,27 @@ vi.mock('node:child_process', () => ({
   spawn: (...args: [string, string[]]) => spawnMock(...args),
 }))
 
+/**
+ * Reads the timestamp offsets from the ffmpeg arguments: `-itsoffset` preceding the first (video)
+ * and second (audio) `-i`, and `-output_ts_offset` placed after the last `-i`.
+ */
+function timestampOffsets(args: string[]): {
+  video: string | null
+  audio: string | null
+  output: string | null
+} {
+  const videoIdx = args.indexOf('-i')
+  const audioIdx = args.indexOf('-i', videoIdx + 1)
+  const itsoffsetBefore = (i: number) =>
+    args[i - 2] === '-itsoffset' ? args[i - 1] : null
+  const outputIdx = args.indexOf('-output_ts_offset')
+  return {
+    video: itsoffsetBefore(videoIdx),
+    audio: itsoffsetBefore(audioIdx),
+    output: outputIdx > audioIdx ? args[outputIdx + 1] : null,
+  }
+}
+
 const MASTER = [
   '#EXTM3U',
   '#EXT-X-MEDIA:URI="https://a.example/audio.m3u8",TYPE=AUDIO,GROUP-ID="234",NAME="d",DEFAULT=YES',
@@ -73,15 +94,11 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   } as AppConfig
 }
 
-/** `-itsoffset` values passed to each fake ffmpeg call, ordered by video offset. */
-function muxOffsets(): { video: string; audio: string }[] {
+/** Timestamp offsets passed to each fake ffmpeg call, ordered by the output offset. */
+function muxOffsets(): ReturnType<typeof timestampOffsets>[] {
   return spawnMock.mock.calls
-    .map(([, args]) => {
-      const videoIdx = args.indexOf('-i')
-      const audioIdx = args.indexOf('-i', videoIdx + 1)
-      return { video: args[videoIdx - 1], audio: args[audioIdx - 1] }
-    })
-    .toSorted((a, b) => Number(a.video) - Number(b.video))
+    .map(([, args]) => timestampOffsets(args))
+    .toSorted((a, b) => Number(a.output) - Number(b.output))
 }
 
 /**
@@ -267,13 +284,10 @@ test('ensureVodSegment muxes one segment on demand (init prepended), shares conc
     assert.equal(spawnMock.mock.calls.length, 3)
   })
   assert.deepEqual(muxOffsets(), [
-    { video: '0.000', audio: '0.000' },
-    { video: '5.000', audio: '5.000' },
-    { video: '10.000', audio: '10.000' },
+    { video: null, audio: '0.000', output: '0.000' },
+    { video: null, audio: '0.000', output: '5.000' },
+    { video: null, audio: '0.000', output: '10.000' },
   ])
-  assert.ok(
-    !spawnMock.mock.calls.flatMap(([, a]) => a).includes('-output_ts_offset')
-  )
   assert.ok(!spawnMock.mock.calls[0][1].includes('-copyts'))
   // Prefetched segments 1 and 2 are also created. No temporary work files remain.
   await vi.waitFor(() => {
@@ -287,7 +301,7 @@ test('ensureVodSegment muxes one segment on demand (init prepended), shares conc
   assert.equal(await ensureVodSegment('unknownVid1', 0), null)
 })
 
-test('ensureVodSegment offsets video and audio independently when their EXTINF durations differ per segment', async () => {
+test('ensureVodSegment shifts the whole segment by its video start and keeps only the video/audio EXTINF difference on the audio input', async () => {
   bodies['https://a.example/audio.m3u8'] = mediaPlaylist(
     'https://a.example/s',
     [5.2, 4.8, 2.5]
@@ -306,9 +320,9 @@ test('ensureVodSegment offsets video and audio independently when their EXTINF d
     assert.equal(spawnMock.mock.calls.length, 3)
   })
   assert.deepEqual(muxOffsets(), [
-    { video: '0.000', audio: '0.000' },
-    { video: '5.000', audio: '5.200' },
-    { video: '10.000', audio: '10.000' },
+    { video: null, audio: '0.000', output: '0.000' },
+    { video: null, audio: '0.200', output: '5.000' },
+    { video: null, audio: '0.000', output: '10.000' },
   ])
 
   bodies['https://a.example/audio.m3u8'] = mediaPlaylist('https://a.example/s')
