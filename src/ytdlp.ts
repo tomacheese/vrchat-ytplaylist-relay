@@ -346,6 +346,8 @@ async function runYtdlp(
     ? [
         '--extractor-args',
         `youtubepot-bgutilhttp:base_url=${options.potBaseUrl}`,
+        '--extractor-args',
+        'youtube:fetch_pot=always',
       ]
     : []
   const plainArgs = [...potArgs, ...args]

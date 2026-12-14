@@ -172,8 +172,10 @@ services:
 
 - Do not add `ports:` to the provider. It must be reachable only from the relay over the Compose network, never from the host or the internet.
 - The plugin in the image and the provider are released as a pair. Keep the provider image tag equal to `BGUTIL_POT_PROVIDER_VERSION` in the `Dockerfile`; a major version mismatch makes the plugin refuse to use the provider.
+- When `YTDLP_POT_BASE_URL` is set, the relay also passes `fetch_pot=always` for the `youtube` extractor, so a player PO Token is requested on every player request. With yt-dlp's default (`auto`), web-family clients never request one, and the bot check hits exactly that request.
 - When `YTDLP_POT_BASE_URL` is unset, the relay adds no PO Token arguments to yt-dlp.
-- If the provider is unreachable or fails to generate a token, yt-dlp prints a warning on its stderr and continues without a token, so resolution is no worse than without a provider. The relay does not log that stderr on success; check the provider container's logs.
+- The relay does not pin `player_client`. Pinning it to `web_safari,mweb,tv` removed every `m3u8_native` AVC1 format for one of two test videos, and the relay depends on HLS formats.
+- How yt-dlp behaves when the provider is unreachable or fails to generate a token is not verified with `fetch_pot=always`, so a provider outage may fail resolutions. The relay does not log yt-dlp's stderr on success; check the provider container's logs.
 - PO Tokens do not guarantee that the bot check is bypassed.
 
 ### Cookies (optional)
