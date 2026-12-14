@@ -39,6 +39,7 @@ function resolveVideoInfoFor(
 ): Promise<ResolvedVideoInfo> {
   return resolveVideoInfo(videoId, {
     ytdlpPath: config.ytdlpPath,
+    potBaseUrl: config.ytdlpPotBaseUrl,
     timeoutMs: config.ytdlpTimeoutMs,
     cacheTtlMs: config.manifestCacheTtlMs,
   })

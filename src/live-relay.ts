@@ -363,6 +363,7 @@ async function startLiveRelay(
 
   const info = await resolveVideoInfo(videoId, {
     ytdlpPath: config.ytdlpPath,
+    potBaseUrl: config.ytdlpPotBaseUrl,
     timeoutMs: config.ytdlpTimeoutMs,
     cacheTtlMs: config.manifestCacheTtlMs,
   })

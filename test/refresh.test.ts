@@ -39,6 +39,7 @@ function baseConfig(
     ytdlpPath: 'yt-dlp-does-not-exist',
     defaultMaxSlots: 100,
     ytdlpTimeoutMs: 1000,
+    ytdlpPotBaseUrl: null,
     manifestCacheTtlMs: 60_000,
     manifestRetryDelayMs: 30_000,
     mediaDeliveryMode: 'redirect',
@@ -301,6 +302,41 @@ if (args.includes('--flat-playlist')) {
     assert.deepEqual(fs.readFileSync(callsPath, 'utf8').trim().split('\n'), [
       '"https://www.youtube.com/playlist?list=pl-cli-refresh"',
     ])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('refreshPlaylist passes ytdlpPotBaseUrl from the config to yt-dlp', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-refresh-pot-test-'))
+  const scriptPath = path.join(dir, 'fake-ytdlp.mjs')
+  const argvPath = path.join(dir, 'argv.json')
+  fs.writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env node
+import fs from 'node:fs'
+fs.writeFileSync(${JSON.stringify(argvPath)}, JSON.stringify(process.argv.slice(2)))
+process.stdout.write(${JSON.stringify(JSON.stringify({ entries: [] }))})
+`
+  )
+  fs.chmodSync(scriptPath, 0o755)
+  const config = baseConfig('pl-pot', {
+    dataDir: dir,
+    ytdlpPath: scriptPath,
+    ytdlpPotBaseUrl: 'http://bgutil-provider:4416',
+  })
+
+  try {
+    const result = await refreshPlaylist(config, 'pl-pot', {
+      warmRelayVideos: false,
+    })
+
+    assert.equal(result.ok, true)
+    const argv = JSON.parse(fs.readFileSync(argvPath, 'utf8')) as string[]
+    assert.equal(
+      argv[argv.indexOf('--extractor-args') + 1],
+      'youtubepot-bgutilhttp:base_url=http://bgutil-provider:4416'
+    )
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

@@ -21,6 +21,8 @@ export class YtdlpError extends Error {
 export interface RunYtdlpOptions {
   ytdlpPath: string
   timeoutMs: number
+  /** Base URL of the bgutil PO Token provider; when set, yt-dlp is told to use it for PO Tokens. */
+  potBaseUrl?: string | null
 }
 
 interface SpawnResult {
@@ -180,7 +182,14 @@ function runYtdlp(
       )
       return
     }
-    const child = spawn(options.ytdlpPath, args, {
+    const finalArgs = options.potBaseUrl
+      ? [
+          '--extractor-args',
+          `youtubepot-bgutilhttp:base_url=${options.potBaseUrl}`,
+          ...args,
+        ]
+      : args
+    const child = spawn(options.ytdlpPath, finalArgs, {
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     })

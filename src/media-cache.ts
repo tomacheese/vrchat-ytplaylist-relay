@@ -218,6 +218,7 @@ async function downloadAndCache(
             phase = 'download'
             await downloadVideo(videoId, filePath, {
               ytdlpPath: config.ytdlpPath,
+              potBaseUrl: config.ytdlpPotBaseUrl,
               timeoutMs: config.mediaDownloadTimeoutMs,
               maxHeight: config.mediaMaxHeight,
               maxBytes: config.mediaCacheMaxBytes,

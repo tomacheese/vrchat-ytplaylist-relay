@@ -149,6 +149,33 @@ By default the container entrypoint updates yt-dlp at startup and then checks fo
 
 The Docker image supports `linux/amd64` and `linux/arm64` and includes the yt-dlp build for each CPU. Within one process, concurrent downloads are limited to one per cache directory. On a yt-dlp timeout the child processes are also terminated, and the temporary download file is deleted after termination is confirmed.
 
+### PO Token provider
+
+YouTube sometimes answers fresh yt-dlp resolutions from a server IP with `Sign in to confirm you're not a bot`. The image bundles the [bgutil](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) yt-dlp plugin, which can fetch PO Tokens from a provider server, so no cookies or Google account are needed. Run the provider as a sidecar container and set `YTDLP_POT_BASE_URL` on the relay:
+
+```yaml
+services:
+  relay:
+    build: .
+    environment:
+      YTDLP_POT_BASE_URL: http://bgutil-provider:4416
+    ports:
+      - '8787:8787'
+    depends_on:
+      - bgutil-provider
+
+  bgutil-provider:
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+    init: true
+    restart: unless-stopped
+```
+
+- Do not add `ports:` to the provider. It must be reachable only from the relay over the Compose network, never from the host or the internet.
+- The plugin in the image and the provider are released as a pair. Keep the provider image tag equal to `BGUTIL_POT_PROVIDER_VERSION` in the `Dockerfile`; a major version mismatch makes the plugin refuse to use the provider.
+- When `YTDLP_POT_BASE_URL` is unset, the relay adds no PO Token arguments to yt-dlp.
+- If the provider is unreachable or fails to generate a token, yt-dlp prints a warning on its stderr and continues without a token, so resolution is no worse than without a provider. The relay does not log that stderr on success; check the provider container's logs.
+- PO Tokens do not guarantee that the bot check is bypassed.
+
 ## Logs
 
 Logs go to stdout / stderr as one JSON object per line. Each line has `timestamp`, `level`, `event`, and `message`, plus `request_id`, `operation_id`, duration, and Playlist / video IDs where relevant. The `X-Request-Id` HTTP response header matches the log `request_id`.
