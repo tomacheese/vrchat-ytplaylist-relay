@@ -335,12 +335,14 @@ function emptyDirectory(directory: string): void {
 /**
  * Runs yt-dlp with the PO Token args and, while `options.cookiesFile` is a non-empty file, `--cookies`.
  * A failed run with cookies is retried once without them, so a stale cookie file does not turn a failing run into a new failure.
+ * A successful run with cookies whose stdout `isUsable` rejects is also retried once without them; the retry's result is used only if `isUsable` accepts it, otherwise the cookie run's result stands.
  */
 async function runYtdlp(
   args: string[],
   options: RunYtdlpOptions,
   contextLabel: string,
-  outputLimit?: OutputLimit
+  outputLimit?: OutputLimit,
+  isUsable?: (stdout: string) => boolean
 ): Promise<SpawnResult> {
   const potArgs = options.potBaseUrl
     ? [
@@ -363,8 +365,9 @@ async function runYtdlp(
   }
 
   const cookieOperationId = logger.newOperationId()
+  let cookieResult: SpawnResult
   try {
-    return await spawnYtdlp(
+    cookieResult = await spawnYtdlp(
       [...potArgs, '--cookies', cookiesFile, ...args],
       options,
       contextLabel,
@@ -410,6 +413,34 @@ async function runYtdlp(
       logger.newOperationId(),
       outputLimit
     )
+  }
+
+  if (!isUsable || isUsable(cookieResult.stdout)) return cookieResult
+
+  const [targetType, targetId] = contextLabel.split(' ', 2)
+  logger.warn(
+    'ytdlp.cookies.fallback',
+    'yt-dlp output with cookies was unusable; retrying without cookies',
+    {
+      operation: 'ytdlp.run',
+      operation_id: cookieOperationId,
+      target_type: targetType,
+      target_id: targetId,
+      reason: 'unusable_output',
+    }
+  )
+  try {
+    const plainResult = await spawnYtdlp(
+      plainArgs,
+      options,
+      contextLabel,
+      logger.newOperationId(),
+      outputLimit
+    )
+    return isUsable(plainResult.stdout) ? plainResult : cookieResult
+  } catch (error) {
+    if (terminationSignal !== null) throw error
+    return cookieResult
   }
 }
 
@@ -463,15 +494,31 @@ export async function fetchPlaylistEntries(
  * Resolves a videoId with yt-dlp (`-j`, `--no-playlist`) and returns the parsed JSON (yt-dlp InfoExtractor output).
  * Interpreting `is_live` / `formats[]` is the caller's job (`live-resolve.ts`); this only runs
  * yt-dlp and parses the JSON (same separation of concerns as `fetchPlaylistEntries`).
+ * `isUsable` judges the parsed JSON of a run that used cookies; if it returns false the resolve is retried once without cookies.
+ * Output that does not parse is never retried.
  */
 export async function resolveVideoJson(
   videoId: string,
-  options: RunYtdlpOptions
+  options: RunYtdlpOptions,
+  isUsable?: (json: unknown) => boolean
 ): Promise<unknown> {
   const url = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`
   const args = ['-j', '--no-playlist', '--js-runtimes', 'deno', url]
 
-  const { stdout, stderr } = await runYtdlp(args, options, `video ${videoId}`)
+  const { stdout, stderr } = await runYtdlp(
+    args,
+    options,
+    `video ${videoId}`,
+    undefined,
+    isUsable &&
+      ((output) => {
+        try {
+          return isUsable(JSON.parse(output))
+        } catch {
+          return true
+        }
+      })
+  )
 
   try {
     return JSON.parse(stdout) as unknown

@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, test, vi } from 'vitest'
+import { afterEach, describe, test, vi } from 'vitest'
 import {
   downloadVideo,
   fetchPlaylistEntries,
@@ -377,7 +377,12 @@ for (const [name, run] of operations) {
 const COOKIES_FLAG = '--cookies'
 const SENTINEL = 'SENTINEL-COOKIE-VALUE'
 
-type FakeMode = 'ok' | 'always-fail' | 'fail-with-cookies'
+type FakeMode =
+  | 'ok'
+  | 'always-fail'
+  | 'fail-with-cookies'
+  | 'no-hls-with-cookies'
+  | 'no-hls-always'
 
 /** Fake yt-dlp that appends one JSON argv line per invocation to `invocations.log`. */
 function cookieFake(mode: FakeMode): {
@@ -409,6 +414,14 @@ if (mode === 'always-fail' || (mode === 'fail-with-cookies' && withCookies)) {
     fs.writeFileSync(path.join(path.dirname(template), 'leftover.bin'), Buffer.alloc(1000))
   }
   process.exit(1)
+}
+if (mode === 'no-hls-always' || (mode === 'no-hls-with-cookies' && withCookies)) {
+  process.stdout.write(JSON.stringify({ formats: [], from: withCookies ? 'cookies' : 'plain' }))
+  process.exit(0)
+}
+if (mode === 'no-hls-with-cookies') {
+  process.stdout.write(JSON.stringify({ formats: [{ protocol: 'm3u8_native' }], from: 'plain' }))
+  process.exit(0)
 }
 if (template) fs.writeFileSync(template.replace('%(ext)s', 'mp4'), 'video')
 else process.stdout.write(JSON.stringify({ entries: [] }))
@@ -559,4 +572,59 @@ test('downloadVideo retries from an empty temp directory after a failed cookie r
   })
   assert.equal(invocations().length, 2)
   assert.equal(fs.readFileSync(destPath, 'utf8'), 'video')
+})
+
+const hasHls = (json: unknown): boolean =>
+  (json as { formats: { protocol: string }[] }).formats.some(
+    (format) => format.protocol === 'm3u8_native'
+  )
+
+describe('resolveVideoJson retry when the cookie run has no HLS format', () => {
+  const resolve = (scriptPath: string, cookiesFile: string | null) =>
+    resolveVideoJson(
+      'abcdefghijk',
+      { ytdlpPath: scriptPath, timeoutMs: 5000, cookiesFile },
+      hasHls
+    )
+
+  test('retries once without cookies and uses the retry result when it has an HLS format', async () => {
+    const { scriptPath, cookiesPath, invocations } = cookieFake(
+      'no-hls-with-cookies'
+    )
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+    const json = await resolve(scriptPath, cookiesPath)
+    assert.equal((json as { from: string }).from, 'plain')
+    const all = invocations()
+    assert.equal(all.length, 2)
+    assert.equal(all[0].includes(COOKIES_FLAG), true)
+    assert.deepEqual(all[1], withoutCookies(all[0]))
+    assert.equal(warnSpy.mock.calls.length, 1)
+    assert.equal(warnSpy.mock.calls[0][0], 'ytdlp.cookies.fallback')
+  })
+
+  test('keeps the cookie result after a single retry when the retry has no HLS format either', async () => {
+    const { scriptPath, cookiesPath, invocations } = cookieFake('no-hls-always')
+    vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+    const json = await resolve(scriptPath, cookiesPath)
+    assert.equal((json as { from: string }).from, 'cookies')
+    assert.equal(invocations().length, 2)
+  })
+
+  test('does not retry when the cookie run has an HLS format', async () => {
+    const { scriptPath, cookiesPath, invocations } = cookieFake('ok')
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+    await resolveVideoJson(
+      'abcdefghijk',
+      { ytdlpPath: scriptPath, timeoutMs: 5000, cookiesFile: cookiesPath },
+      () => true
+    )
+    assert.equal(invocations().length, 1)
+    assert.equal(warnSpy.mock.calls.length, 0)
+  })
+
+  test('does not retry when cookies were not used', async () => {
+    const { scriptPath, invocations } = cookieFake('no-hls-always')
+    await resolve(scriptPath, null)
+    assert.equal(invocations().length, 1)
+  })
 })

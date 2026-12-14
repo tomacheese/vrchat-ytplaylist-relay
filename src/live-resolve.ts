@@ -127,6 +127,18 @@ function extractHlsMasterManifestUrl(
     : { url: bestAvc1Url, isMaster: false }
 }
 
+function hasHlsFormat(formats: unknown): boolean {
+  return (
+    Array.isArray(formats) &&
+    formats.some(
+      (format: unknown) =>
+        typeof format === 'object' &&
+        format !== null &&
+        (format as { protocol?: unknown }).protocol === 'm3u8_native'
+    )
+  )
+}
+
 /**
  * Resolves videoId with yt-dlp (`-j`, `--no-playlist`) to get the live flag and the HLS master
  * manifest URL. Called from `relay` mode (VOD and live) and wherever the live flag itself is
@@ -148,7 +160,9 @@ export async function resolveVideoInfo(
   if (inFlight) return inFlight
 
   const promise = (async () => {
-    const raw = (await resolveVideoJson(videoId, options)) as YtdlpVideoJson
+    const raw = (await resolveVideoJson(videoId, options, (json) =>
+      hasHlsFormat((json as YtdlpVideoJson).formats)
+    )) as YtdlpVideoJson
     const isLive = raw.is_live === true
     const hls = extractHlsMasterManifestUrl(videoId, raw.formats, isLive)
     const info: ResolvedVideoInfo = {
