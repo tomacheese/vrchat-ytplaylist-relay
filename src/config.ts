@@ -14,6 +14,8 @@ export interface AppConfig {
   ytdlpTimeoutMs: number
   /** Base URL of the bgutil PO Token provider passed to yt-dlp, without a trailing slash; `null` disables it. */
   ytdlpPotBaseUrl: string | null
+  /** Netscape cookies file for yt-dlp; used only while it exists and is non-empty. */
+  ytdlpCookiesFile: string | null
   /** Serve GET /:playlistId/manifest.json from the in-memory cache for this long (ms) without re-running yt-dlp. */
   manifestCacheTtlMs: number
   /** How long (ms) to wait after a failed manifest fetch before a public request may retry. */
@@ -195,6 +197,13 @@ function readPotBaseUrl(overrides: Partial<AppConfig>): string | null {
   return raw.replace(/\/+$/, '')
 }
 
+function readCookiesFile(overrides: Partial<AppConfig>): string | null {
+  const raw = (
+    overrides.ytdlpCookiesFile ?? process.env.YTDLP_COOKIES_FILE
+  )?.trim()
+  return raw === undefined || raw === '' ? null : raw
+}
+
 /** Numeric settings are range-checked before being compared or passed to timers. */
 function readInteger(
   name: string,
@@ -281,6 +290,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       2_147_483_647
     ),
     ytdlpPotBaseUrl: readPotBaseUrl(overrides),
+    ytdlpCookiesFile: readCookiesFile(overrides),
     manifestCacheTtlMs: readInteger(
       'MANIFEST_CACHE_TTL_MS',
       overrides.manifestCacheTtlMs ?? process.env.MANIFEST_CACHE_TTL_MS,

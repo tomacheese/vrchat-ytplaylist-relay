@@ -65,6 +65,20 @@ test('logger redacts credentials, escapes newlines, and limits stderr', () => {
   assert.ok(record.error.stderr.includes(String.raw`\r\n`))
 })
 
+test('logger redacts cookie entries echoed by yt-dlp', () => {
+  const output = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const stderr =
+    "WARNING: skipping cookie file entry due to invalid length 8: '.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tcookie-value\textra'\nERROR: failed"
+
+  logger.error('ytdlp.operation.failed', 'Failed', {
+    error: { type: 'YtdlpError', message: 'Failed', stderr },
+  })
+
+  const line = output.mock.calls[0][0] as string
+  assert.ok(!line.includes('cookie-value'))
+  assert.ok(line.includes('ERROR: failed'))
+})
+
 test('logger sanitizes direct Error fields before serialization', () => {
   const output = vi.spyOn(console, 'error').mockImplementation(() => undefined)
   const error = Object.assign(

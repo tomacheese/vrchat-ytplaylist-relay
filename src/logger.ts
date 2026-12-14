@@ -26,6 +26,8 @@ const sensitiveKeyPattern =
   /^(?:authorization|cookie|password|secret|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|api[_-]?key|signature|sig|auth|key)$/i
 const sensitiveAssignmentPattern =
   /\b((?:[a-z0-9]+[_-])*(?:authorization|cookie|api[_-]?key|token|signature|sig|auth|key|password|secret))\s*([=:])\s*([^\s&,;#]+)/gi
+const cookieEntryPattern =
+  /(skipping cookie file entry due to invalid length \d+: ).*/g
 const bearerPattern = /\bBearer\s+[^\s,;]+/gi
 const urlPattern = /https?:\/\/[^\s"'<>]+/gi
 const maxDiagnosticLength = 4 * 1024
@@ -62,6 +64,7 @@ function sanitizeString(value: string, limit?: number): string {
       sensitiveAssignmentPattern,
       (_match, key: string, separator: string) => `${key}${separator}[REDACTED]`
     )
+    .replaceAll(cookieEntryPattern, '$1[REDACTED]')
     .replaceAll(urlPattern, (url) => redactUrl(url))
     .replaceAll(bearerPattern, 'Bearer [REDACTED]')
     .split('')

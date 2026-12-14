@@ -23,6 +23,11 @@ export interface RunYtdlpOptions {
   timeoutMs: number
   /** Base URL of the bgutil PO Token provider; when set, yt-dlp is told to use it for PO Tokens. */
   potBaseUrl?: string | null
+  /**
+   * Netscape cookies file passed as `--cookies` while it exists and is non-empty.
+   * If that run fails, the invocation is retried once without it.
+   */
+  cookiesFile?: string | null
 }
 
 interface SpawnResult {
@@ -159,17 +164,17 @@ function trackChild(child: ChildProcess): void {
 }
 
 /**
- * Shared helper: spawns yt-dlp as a child process and collects stdout/stderr with a timeout.
+ * Spawns yt-dlp once with exactly `finalArgs` and collects stdout/stderr with a timeout.
  * `contextLabel` describes the target in error messages (e.g. "playlist xxx", "video yyy").
  */
-function runYtdlp(
-  args: string[],
+function spawnYtdlp(
+  finalArgs: string[],
   options: RunYtdlpOptions,
   contextLabel: string,
+  operationId: string,
   outputLimit?: OutputLimit
 ): Promise<SpawnResult> {
   const startedAt = performance.now()
-  const operationId = logger.newOperationId()
   const [targetType, targetId] = contextLabel.split(' ', 2)
   return new Promise((resolve, reject) => {
     if (terminationSignal !== null) {
@@ -182,13 +187,6 @@ function runYtdlp(
       )
       return
     }
-    const finalArgs = options.potBaseUrl
-      ? [
-          '--extractor-args',
-          `youtubepot-bgutilhttp:base_url=${options.potBaseUrl}`,
-          ...args,
-        ]
-      : args
     const child = spawn(options.ytdlpPath, finalArgs, {
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
@@ -317,6 +315,100 @@ function runYtdlp(
       resolve({ stdout, stderr })
     })
   })
+}
+
+function usesCookies(cookiesFile: string): boolean {
+  try {
+    const stat = fs.statSync(cookiesFile)
+    return stat.isFile() && stat.size > 0
+  } catch {
+    return false
+  }
+}
+
+function emptyDirectory(directory: string): void {
+  for (const entry of fs.readdirSync(directory)) {
+    fs.rmSync(path.join(directory, entry), { recursive: true, force: true })
+  }
+}
+
+/**
+ * Runs yt-dlp with the PO Token args and, while `options.cookiesFile` is a non-empty file, `--cookies`.
+ * A failed run with cookies is retried once without them, so a stale cookie file does not turn a failing run into a new failure.
+ */
+async function runYtdlp(
+  args: string[],
+  options: RunYtdlpOptions,
+  contextLabel: string,
+  outputLimit?: OutputLimit
+): Promise<SpawnResult> {
+  const potArgs = options.potBaseUrl
+    ? [
+        '--extractor-args',
+        `youtubepot-bgutilhttp:base_url=${options.potBaseUrl}`,
+      ]
+    : []
+  const plainArgs = [...potArgs, ...args]
+  const { cookiesFile } = options
+  if (!cookiesFile || !usesCookies(cookiesFile)) {
+    return spawnYtdlp(
+      plainArgs,
+      options,
+      contextLabel,
+      logger.newOperationId(),
+      outputLimit
+    )
+  }
+
+  const cookieOperationId = logger.newOperationId()
+  try {
+    return await spawnYtdlp(
+      [...potArgs, '--cookies', cookiesFile, ...args],
+      options,
+      contextLabel,
+      cookieOperationId,
+      outputLimit
+    )
+  } catch (error) {
+    if (terminationSignal !== null) throw error
+    const [targetType, targetId] = contextLabel.split(' ', 2)
+    if (outputLimit) {
+      try {
+        emptyDirectory(outputLimit.directory)
+      } catch (cleanupError) {
+        logger.error(
+          'ytdlp.operation.failed',
+          'Failed to clear yt-dlp temporary output before the no-cookie retry',
+          {
+            operation: 'ytdlp.run',
+            operation_id: cookieOperationId,
+            target_type: targetType,
+            target_id: targetId,
+            error: cleanupError,
+          }
+        )
+        throw error
+      }
+    }
+    logger.warn(
+      'ytdlp.cookies.fallback',
+      'yt-dlp failed with cookies; retrying without cookies',
+      {
+        operation: 'ytdlp.run',
+        operation_id: cookieOperationId,
+        target_type: targetType,
+        target_id: targetId,
+        error,
+      }
+    )
+    return spawnYtdlp(
+      plainArgs,
+      options,
+      contextLabel,
+      logger.newOperationId(),
+      outputLimit
+    )
+  }
 }
 
 /**
