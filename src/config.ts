@@ -12,6 +12,8 @@ export interface AppConfig {
   ytdlpPath: string
   defaultMaxSlots: number
   ytdlpTimeoutMs: number
+  /** Base URL of the bgutil PO Token provider passed to yt-dlp, without a trailing slash; `null` disables it. */
+  ytdlpPotBaseUrl: string | null
   /** Serve GET /:playlistId/manifest.json from the in-memory cache for this long (ms) without re-running yt-dlp. */
   manifestCacheTtlMs: number
   /** How long (ms) to wait after a failed manifest fetch before a public request may retry. */
@@ -173,6 +175,26 @@ function readLiveDeliveryMode(
   return raw
 }
 
+/** `,` and `;` would split the value of yt-dlp's `--extractor-args`, so they are rejected. */
+function readPotBaseUrl(overrides: Partial<AppConfig>): string | null {
+  const raw = (
+    overrides.ytdlpPotBaseUrl ?? process.env.YTDLP_POT_BASE_URL
+  )?.trim()
+  if (!raw) return null
+  let protocol: string | undefined
+  try {
+    protocol = new URL(raw).protocol
+  } catch {
+    // Reported below together with the other invalid cases.
+  }
+  if ((protocol !== 'http:' && protocol !== 'https:') || /[,;]/.test(raw)) {
+    throw new Error(
+      `YTDLP_POT_BASE_URL must be an http(s) URL without "," or ";" (got: ${raw})`
+    )
+  }
+  return raw.replace(/\/+$/, '')
+}
+
 /** Numeric settings are range-checked before being compared or passed to timers. */
 function readInteger(
   name: string,
@@ -258,6 +280,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       1,
       2_147_483_647
     ),
+    ytdlpPotBaseUrl: readPotBaseUrl(overrides),
     manifestCacheTtlMs: readInteger(
       'MANIFEST_CACHE_TTL_MS',
       overrides.manifestCacheTtlMs ?? process.env.MANIFEST_CACHE_TTL_MS,

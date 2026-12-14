@@ -38,6 +38,7 @@ test.skipIf(!shouldRun)(
       ytdlpPath: process.env.YTDLP_PATH ?? 'yt-dlp',
       defaultMaxSlots: 100,
       ytdlpTimeoutMs: 60_000,
+      ytdlpPotBaseUrl: null,
       manifestCacheTtlMs: 300_000,
       manifestRetryDelayMs: 30_000,
       mediaDeliveryMode: 'redirect',

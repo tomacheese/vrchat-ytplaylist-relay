@@ -4,7 +4,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, test } from 'vitest'
-import { downloadVideo, YtdlpError } from '../src/ytdlp'
+import {
+  downloadVideo,
+  fetchPlaylistEntries,
+  resolveVideoJson,
+  YtdlpError,
+} from '../src/ytdlp'
 
 let tempDir: string | undefined
 
@@ -291,3 +296,78 @@ setInterval(() => {}, 1000)
     }
   }
 )
+
+const EXTRACTOR_ARGS_FLAG = '--extractor-args'
+
+function argvRecorder(): { scriptPath: string; argvPath: string } {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-ytdlp-argv-'))
+  const scriptPath = path.join(tempDir, 'fake-ytdlp.mjs')
+  const argvPath = path.join(tempDir, 'argv.json')
+  fs.writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env node
+import fs from 'node:fs'
+const args = process.argv.slice(2)
+fs.writeFileSync(${JSON.stringify(argvPath)}, JSON.stringify(args))
+if (args.includes('-o')) {
+  const template = args[args.indexOf('-o') + 1]
+  fs.writeFileSync(template.replace('%(ext)s', 'mp4'), 'video')
+} else {
+  process.stdout.write(JSON.stringify({ entries: [] }))
+}
+`,
+    { mode: 0o755 }
+  )
+  return { scriptPath, argvPath }
+}
+
+function readArgv(argvPath: string): string[] {
+  return JSON.parse(fs.readFileSync(argvPath, 'utf8')) as string[]
+}
+
+const operations: [
+  string,
+  (options: {
+    ytdlpPath: string
+    timeoutMs: number
+    potBaseUrl?: string | null
+  }) => Promise<unknown>,
+][] = [
+  ['fetchPlaylistEntries', (options) => fetchPlaylistEntries('PLabc', options)],
+  ['resolveVideoJson', (options) => resolveVideoJson('abcdefghijk', options)],
+  [
+    'downloadVideo',
+    (options) =>
+      downloadVideo(
+        'abcdefghijk',
+        path.join(path.dirname(options.ytdlpPath), 'out.mp4'),
+        { ...options, maxHeight: 1080 }
+      ),
+  ],
+]
+
+for (const [name, run] of operations) {
+  test(`${name} passes the PO Token provider to yt-dlp when potBaseUrl is set`, async () => {
+    const { scriptPath, argvPath } = argvRecorder()
+    await run({
+      ytdlpPath: scriptPath,
+      timeoutMs: 5000,
+      potBaseUrl: 'http://bgutil-provider:4416',
+    })
+    const argv = readArgv(argvPath)
+    const index = argv.indexOf(EXTRACTOR_ARGS_FLAG)
+    assert.notEqual(index, -1)
+    assert.equal(
+      argv[index + 1],
+      'youtubepot-bgutilhttp:base_url=http://bgutil-provider:4416'
+    )
+  })
+
+  test(`${name} adds no extractor args when potBaseUrl is unset or null`, async () => {
+    for (const potBaseUrl of [undefined, null]) {
+      const { scriptPath, argvPath } = argvRecorder()
+      await run({ ytdlpPath: scriptPath, timeoutMs: 5000, potBaseUrl })
+      assert.equal(readArgv(argvPath).includes(EXTRACTOR_ARGS_FLAG), false)
+    }
+  })
+}

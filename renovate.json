@@ -14,6 +14,22 @@
       "matchStrings": ["ARG DENO_VERSION=(?<currentValue>.*)\\n"],
       "datasourceTemplate": "github-releases",
       "depNameTemplate": "denoland/deno"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": ["ARG BGUTIL_POT_PROVIDER_VERSION=(?<currentValue>.*)\\n"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "Brainicism/bgutil-ytdlp-pot-provider"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^README\\.md$/"],
+      "matchStrings": [
+        "image: brainicism/bgutil-ytdlp-pot-provider:(?<currentValue>\\d+\\.\\d+\\.\\d+)\\n"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "Brainicism/bgutil-ytdlp-pot-provider"
     }
   ]
 }

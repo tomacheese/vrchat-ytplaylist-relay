@@ -46,6 +46,14 @@ RUN case "${TARGETARCH}" in \
   && curl -fL -o /usr/local/bin/yt-dlp "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/${ytdlp_binary}" \
   && chmod a+rx /usr/local/bin/yt-dlp
 
+# bgutil PO Token plugin for yt-dlp, loaded from yt-dlp's system plugin directory.
+# It is released as a matched pair with the provider image (brainicism/bgutil-ytdlp-pot-provider,
+# referenced in README.md): bump both versions together. Renovate (customManagers in renovate.json)
+# updates both from the same release.
+ARG BGUTIL_POT_PROVIDER_VERSION=2.0.2
+RUN mkdir -p /etc/yt-dlp/plugins \
+  && curl -fL -o /etc/yt-dlp/plugins/bgutil-ytdlp-pot-provider.zip "https://github.com/Brainicism/bgutil-ytdlp-pot-provider/releases/download/${BGUTIL_POT_PROVIDER_VERSION}/bgutil-ytdlp-pot-provider.zip"
+
 COPY --from=deno /deno /usr/local/bin/deno
 
 COPY --from=pnpm /opt/pnpm /opt/pnpm

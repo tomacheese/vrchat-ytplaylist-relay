@@ -339,3 +339,58 @@ test('loadConfig defaults and overrides the VOD prefetch settings', () => {
   assert.equal(overridden.vodPrefetchWindow, 32)
   assert.equal(overridden.vodPrefetchConcurrency, 1)
 })
+
+test('loadConfig leaves ytdlpPotBaseUrl null when YTDLP_POT_BASE_URL is unset or empty', () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-config-pot-'))
+  const configPath = path.join(tempDir, 'missing.json')
+  try {
+    vi.stubEnv('YTDLP_POT_BASE_URL', undefined)
+    assert.equal(loadConfig({ configPath }).ytdlpPotBaseUrl, null)
+    vi.stubEnv('YTDLP_POT_BASE_URL', '')
+    assert.equal(loadConfig({ configPath }).ytdlpPotBaseUrl, null)
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+test('loadConfig reads YTDLP_POT_BASE_URL and strips trailing slashes', () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-config-pot-'))
+  const configPath = path.join(tempDir, 'missing.json')
+  try {
+    vi.stubEnv('YTDLP_POT_BASE_URL', 'http://bgutil-provider:4416/')
+    assert.equal(
+      loadConfig({ configPath }).ytdlpPotBaseUrl,
+      'http://bgutil-provider:4416'
+    )
+  } finally {
+    vi.unstubAllEnvs()
+  }
+  assert.equal(
+    loadConfig({ configPath, ytdlpPotBaseUrl: 'https://pot.example/base//' })
+      .ytdlpPotBaseUrl,
+    'https://pot.example/base'
+  )
+})
+
+test('loadConfig rejects an invalid YTDLP_POT_BASE_URL', () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-config-pot-'))
+  const configPath = path.join(tempDir, 'missing.json')
+  for (const value of [
+    'not a url',
+    'ftp://host',
+    'http://h:1/a;b',
+    'http://h:1/a,b',
+  ]) {
+    try {
+      vi.stubEnv('YTDLP_POT_BASE_URL', value)
+      assert.throws(
+        () => loadConfig({ configPath }),
+        new Error(
+          `YTDLP_POT_BASE_URL must be an http(s) URL without "," or ";" (got: ${value})`
+        )
+      )
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  }
+})
