@@ -54,6 +54,16 @@ export interface AppConfig {
    * while this limit is exceeded. Live republishes are not counted.
    */
   liveRelayMaxBytes: number
+  /**
+   * How many segments after a requested VOD relay segment are produced in the background (0 disables prefetch).
+   * One segment takes longer to produce than to play at 1080p, so a single-segment lookahead drains the player buffer.
+   */
+  vodPrefetchWindow: number
+  /**
+   * Maximum number of prefetch productions in flight per VOD relay. The explicitly requested segment is not
+   * counted against this limit and never waits for a slot.
+   */
+  vodPrefetchConcurrency: number
   /** Maximum video height (px) downloaded in "proxy" mode; the best YouTube format at or below this is chosen. */
   mediaMaxHeight: number
   /** Directory for downloaded video files and metadata in "proxy" mode. */
@@ -278,6 +288,20 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       overrides.liveRelayMaxBytes ?? process.env.LIVE_RELAY_MAX_BYTES,
       10 * 1024 * 1024 * 1024,
       0
+    ),
+    vodPrefetchWindow: readInteger(
+      'VOD_PREFETCH_WINDOW',
+      overrides.vodPrefetchWindow ?? process.env.VOD_PREFETCH_WINDOW,
+      4,
+      0,
+      32
+    ),
+    vodPrefetchConcurrency: readInteger(
+      'VOD_PREFETCH_CONCURRENCY',
+      overrides.vodPrefetchConcurrency ?? process.env.VOD_PREFETCH_CONCURRENCY,
+      3,
+      1,
+      8
     ),
     mediaMaxHeight: readInteger(
       'MEDIA_MAX_HEIGHT',

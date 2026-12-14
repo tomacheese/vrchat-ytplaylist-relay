@@ -45,6 +45,8 @@ test.skipIf(!shouldRun)(
       liveRelayOutDir: outDir,
       liveRelayIdleTtlMs: 5 * 60 * 1000,
       liveRelayMaxBytes: 10 * 1024 * 1024 * 1024,
+      vodPrefetchWindow: 4,
+      vodPrefetchConcurrency: 3,
       mediaMaxHeight: 1080,
       mediaCacheDir: path.join(outDir, 'cache'),
       mediaCacheMaxBytes: 10 * 1024 * 1024 * 1024,
