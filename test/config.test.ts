@@ -260,6 +260,11 @@ test('loadConfig rejects malformed and out-of-range numeric environment settings
     ['LIVE_RELAY_IDLE_TTL_MS', '9007199254740992'],
     ['TRUST_PROXY', '-1'],
     ['PORT', '65536'],
+    ['VOD_PREFETCH_WINDOW', '33'],
+    ['VOD_PREFETCH_WINDOW', '-1'],
+    ['VOD_PREFETCH_WINDOW', 'abc'],
+    ['VOD_PREFETCH_CONCURRENCY', '0'],
+    ['VOD_PREFETCH_CONCURRENCY', '9'],
   ]
   for (const [name, value] of invalidSettings) {
     try {
@@ -309,4 +314,28 @@ test('loadConfig validates numeric overrides and Playlist maxSlots', () => {
   assert.equal(config.port, 0)
   assert.equal(config.trustProxy, 0)
   assert.equal(config.mediaCacheMaxBytes, 0)
+})
+
+test('loadConfig defaults and overrides the VOD prefetch settings', () => {
+  const configPath = path.join(os.tmpdir(), 'yrp-config-test-unused.json')
+  const defaults = loadConfig({ configPath, playlists: [] })
+  assert.equal(defaults.vodPrefetchWindow, 4)
+  assert.equal(defaults.vodPrefetchConcurrency, 3)
+  vi.stubEnv('VOD_PREFETCH_WINDOW', '0')
+  vi.stubEnv('VOD_PREFETCH_CONCURRENCY', '8')
+  try {
+    const fromEnv = loadConfig({ configPath, playlists: [] })
+    assert.equal(fromEnv.vodPrefetchWindow, 0)
+    assert.equal(fromEnv.vodPrefetchConcurrency, 8)
+  } finally {
+    vi.unstubAllEnvs()
+  }
+  const overridden = loadConfig({
+    configPath,
+    playlists: [],
+    vodPrefetchWindow: 32,
+    vodPrefetchConcurrency: 1,
+  })
+  assert.equal(overridden.vodPrefetchWindow, 32)
+  assert.equal(overridden.vodPrefetchConcurrency, 1)
 })

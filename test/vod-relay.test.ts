@@ -67,8 +67,81 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     ytdlpTimeoutMs: 1000,
     liveRelayIdleTtlMs: 60_000,
     liveRelayMaxBytes: 10 * 1024 * 1024 * 1024,
+    vodPrefetchWindow: 4,
+    vodPrefetchConcurrency: 3,
     ...overrides,
   } as AppConfig
+}
+
+/** `-itsoffset` values passed to each fake ffmpeg call, ordered by video offset. */
+function muxOffsets(): { video: string; audio: string }[] {
+  return spawnMock.mock.calls
+    .map(([, args]) => {
+      const videoIdx = args.indexOf('-i')
+      const audioIdx = args.indexOf('-i', videoIdx + 1)
+      return { video: args[videoIdx - 1], audio: args[audioIdx - 1] }
+    })
+    .toSorted((a, b) => Number(a.video) - Number(b.video))
+}
+
+/**
+ * Replaces fetch so each video segment fetch stays pending until `release(k)`.
+ * `started` lists segment indices in the order their production began.
+ */
+function holdVideoSegments() {
+  const started: number[] = []
+  const gates = new Map<number, () => void>()
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) => {
+      const match = /^https:\/\/v\.example\/s(\d+)$/.exec(url)
+      if (!match) {
+        return Promise.resolve(new Response(bodies[url] ?? `bytes:${url}|`))
+      }
+      const k = Number(match[1])
+      started.push(k)
+      return new Promise<Response>((resolve) => {
+        gates.set(k, () => {
+          resolve(new Response(`bytes:${url}|`))
+        })
+      })
+    })
+  )
+  return {
+    started,
+    release: (k: number) => {
+      const gate = gates.get(k)
+      assert.ok(gate, `segment ${String(k)} was not started`)
+      gate()
+    },
+  }
+}
+
+/** Installs 10-segment video and audio playlists. */
+function useLongPlaylists(): void {
+  const durations = Array.from({ length: 10 }, () => 5)
+  bodies['https://v.example/video.m3u8'] = mediaPlaylist(
+    'https://v.example/s',
+    durations
+  )
+  bodies['https://a.example/audio.m3u8'] = mediaPlaylist(
+    'https://a.example/s',
+    durations
+  )
+}
+
+async function prepareRelay(
+  overrides: Partial<AppConfig> = {}
+): Promise<string> {
+  const { ensureVodRelay } = await import('../src/vod-relay')
+  const outDir = path.join(root, 'testVideo01')
+  await ensureVodRelay(
+    makeConfig(overrides),
+    'testVideo01',
+    outDir,
+    'https://f.example/master.m3u8'
+  )
+  return outDir
 }
 
 beforeEach(() => {
@@ -84,6 +157,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.unstubAllGlobals()
+  bodies['https://v.example/video.m3u8'] = mediaPlaylist('https://v.example/s')
+  bodies['https://a.example/audio.m3u8'] = mediaPlaylist('https://a.example/s')
   const { stopVodRelay } = await import('../src/vod-relay')
   await stopVodRelay('testVideo01')
   await stopVodRelay('testVideo02')
@@ -167,7 +242,7 @@ test('ensureVodRelay serves a complete VOD playlist (ENDLIST, source durations) 
   assert.equal(spawnMock.mock.calls.length, 0)
 })
 
-test('ensureVodSegment muxes one segment on demand (init prepended), shares concurrent requests and prefetches the next', async () => {
+test('ensureVodSegment muxes one segment on demand (init prepended), shares concurrent requests and prefetches the following segments', async () => {
   const { ensureVodRelay, ensureVodSegment } = await import('../src/vod-relay')
   const outDir = path.join(root, 'testVideo01')
   await ensureVodRelay(
@@ -189,27 +264,24 @@ test('ensureVodSegment muxes one segment on demand (init prepended), shares conc
       'bytes:https://a.example/s-init|bytes:https://a.example/s0|'
   )
   await vi.waitFor(() => {
-    assert.equal(spawnMock.mock.calls.length, 2)
+    assert.equal(spawnMock.mock.calls.length, 3)
   })
-  const offsets = spawnMock.mock.calls.map(([, args]) => {
-    const videoIdx = args.indexOf('-i')
-    const audioIdx = args.indexOf('-i', videoIdx + 1)
-    return { video: args[videoIdx - 1], audio: args[audioIdx - 1] }
-  })
-  assert.deepEqual(offsets, [
+  assert.deepEqual(muxOffsets(), [
     { video: '0.000', audio: '0.000' },
     { video: '5.000', audio: '5.000' },
+    { video: '10.000', audio: '10.000' },
   ])
   assert.ok(
     !spawnMock.mock.calls.flatMap(([, a]) => a).includes('-output_ts_offset')
   )
   assert.ok(!spawnMock.mock.calls[0][1].includes('-copyts'))
-  // Prefetched segment 1 is also created. No temporary work files remain.
+  // Prefetched segments 1 and 2 are also created. No temporary work files remain.
   await vi.waitFor(() => {
     assert.ok(fs.existsSync(path.join(outDir, 'seg1.ts')))
+    assert.ok(fs.existsSync(path.join(outDir, 'seg2.ts')))
+    assert.ok(fs.readdirSync(outDir).every((n) => !/\.(src|tmp)$/.test(n)))
   })
-  assert.equal(spawnMock.mock.calls.length, 2)
-  assert.ok(fs.readdirSync(outDir).every((n) => !/\.(src|tmp)$/.test(n)))
+  assert.equal(spawnMock.mock.calls.length, 3)
 
   assert.equal(await ensureVodSegment('testVideo01', 3), null)
   assert.equal(await ensureVodSegment('unknownVid1', 0), null)
@@ -231,16 +303,12 @@ test('ensureVodSegment offsets video and audio independently when their EXTINF d
 
   await ensureVodSegment('testVideo02', 0)
   await vi.waitFor(() => {
-    assert.ok(fs.existsSync(path.join(outDir, 'seg1.ts')))
+    assert.equal(spawnMock.mock.calls.length, 3)
   })
-  const offsets = spawnMock.mock.calls.map(([, args]) => {
-    const videoIdx = args.indexOf('-i')
-    const audioIdx = args.indexOf('-i', videoIdx + 1)
-    return { video: args[videoIdx - 1], audio: args[audioIdx - 1] }
-  })
-  assert.deepEqual(offsets, [
+  assert.deepEqual(muxOffsets(), [
     { video: '0.000', audio: '0.000' },
     { video: '5.000', audio: '5.200' },
+    { video: '10.000', audio: '10.000' },
   ])
 
   bodies['https://a.example/audio.m3u8'] = mediaPlaylist('https://a.example/s')
@@ -318,5 +386,148 @@ test('ensureVodSegment drops the relay when a source segment fetch returns 403 s
   await assert.rejects(ensureVodSegment('testVideo01', 0))
   await stopVodRelay('testVideo01')
   assert.equal(getVodRelay('testVideo01'), null)
+  assert.ok(!fs.existsSync(outDir))
+})
+
+test('ensureVodSegment starts the following window with at most the configured prefetch concurrency', async () => {
+  useLongPlaylists()
+  const { ensureVodSegment } = await import('../src/vod-relay')
+  await prepareRelay({
+    vodPrefetchWindow: 4,
+    vodPrefetchConcurrency: 3,
+  })
+  const { started, release } = holdVideoSegments()
+
+  const requested = ensureVodSegment('testVideo01', 2)
+  assert.deepEqual(started, [2, 3, 4, 5])
+
+  release(3)
+  await vi.waitFor(() => {
+    assert.deepEqual(started, [2, 3, 4, 5, 6])
+  })
+  for (const k of [2, 4, 5, 6]) release(k)
+  await requested
+  await vi.waitFor(() => {
+    assert.ok(
+      fs.existsSync(path.join(root, 'testVideo01', 'seg6.ts')),
+      'segment 6 was produced'
+    )
+  })
+  assert.deepEqual(started, [2, 3, 4, 5, 6])
+})
+
+test('ensureVodSegment starts the requested segment immediately and drops the unstarted window of an earlier request', async () => {
+  useLongPlaylists()
+  const { ensureVodSegment } = await import('../src/vod-relay')
+  await prepareRelay({
+    vodPrefetchWindow: 4,
+    vodPrefetchConcurrency: 3,
+  })
+  const { started, release } = holdVideoSegments()
+
+  const first = ensureVodSegment('testVideo01', 0)
+  assert.deepEqual(started, [0, 1, 2, 3])
+  const seek = ensureVodSegment('testVideo01', 8)
+  assert.deepEqual(started, [0, 1, 2, 3, 8])
+
+  release(1)
+  await vi.waitFor(() => {
+    assert.deepEqual(started, [0, 1, 2, 3, 8, 9])
+  })
+  for (const k of [0, 2, 3, 8, 9]) release(k)
+  await Promise.all([first, seek])
+  assert.ok(!started.includes(4))
+})
+
+test('ensureVodSegment never prefetches past the end of the playlist', async () => {
+  const { ensureVodSegment } = await import('../src/vod-relay')
+  await prepareRelay({ vodPrefetchWindow: 32 })
+  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+  await ensureVodSegment('testVideo01', 1)
+  await vi.waitFor(() => {
+    assert.equal(spawnMock.mock.calls.length, 2)
+  })
+  assert.equal(output.mock.calls.length, 0)
+  output.mockRestore()
+})
+
+test('ensureVodSegment does not prefetch when the window is 0', async () => {
+  const { ensureVodSegment } = await import('../src/vod-relay')
+  await prepareRelay({ vodPrefetchWindow: 0 })
+
+  await ensureVodSegment('testVideo01', 0)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(spawnMock.mock.calls.length, 1)
+})
+
+test('ensureVodSegment resolves the requested segment and warns when a prefetch fails', async () => {
+  const { ensureVodSegment } = await import('../src/vod-relay')
+  await prepareRelay({ vodPrefetchWindow: 1 })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) =>
+      Promise.resolve(
+        url === 'https://v.example/s1'
+          ? new Response('busy', { status: 503 })
+          : new Response(`bytes:${url}|`)
+      )
+    )
+  )
+  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+  const file = await ensureVodSegment('testVideo01', 0)
+  assert.equal(file, path.join(root, 'testVideo01', 'seg0.ts'))
+  await vi.waitFor(() => {
+    const record = output.mock.calls
+      .map(([line]) => parseLogRecord(line as string))
+      .find((entry) => entry.event === 'relay.vod.segment.prefetch_failed')
+    assert.ok(record)
+    assert.equal(record.segment_index, 1)
+  })
+  output.mockRestore()
+})
+
+test('ensureVodSegment fetches each segment once for overlapping requests', async () => {
+  useLongPlaylists()
+  const { ensureVodSegment } = await import('../src/vod-relay')
+  await prepareRelay()
+  const fetchMock = vi.mocked(fetch)
+  fetchMock.mockClear()
+
+  await Promise.all([
+    ensureVodSegment('testVideo01', 0),
+    ensureVodSegment('testVideo01', 1),
+    ensureVodSegment('testVideo01', 0),
+  ])
+  await vi.waitFor(() => {
+    assert.ok(
+      fs.existsSync(path.join(root, 'testVideo01', 'seg4.ts')),
+      'window of the last request was produced'
+    )
+  })
+  const videoFetches = fetchMock.mock.calls
+    .map(([url]) => url as string)
+    .filter((url) => /^https:\/\/v\.example\/s\d+$/.test(url))
+  assert.equal(new Set(videoFetches).size, videoFetches.length)
+})
+
+test('stopVodRelay during prefetch waits for started work, starts nothing new and removes the directory', async () => {
+  useLongPlaylists()
+  const { ensureVodSegment, stopVodRelay } = await import('../src/vod-relay')
+  const outDir = await prepareRelay({
+    vodPrefetchWindow: 4,
+    vodPrefetchConcurrency: 3,
+  })
+  const { started, release } = holdVideoSegments()
+
+  const requested = ensureVodSegment('testVideo01', 0)
+  assert.deepEqual(started, [0, 1, 2, 3])
+  const stopped = stopVodRelay('testVideo01')
+  for (const k of [0, 1, 2, 3]) release(k)
+  await stopped
+  await requested
+
+  assert.deepEqual(started, [0, 1, 2, 3])
   assert.ok(!fs.existsSync(outDir))
 })
