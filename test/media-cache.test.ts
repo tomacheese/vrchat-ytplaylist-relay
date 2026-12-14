@@ -67,6 +67,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     defaultMaxSlots: 100,
     ytdlpTimeoutMs: 1000,
     ytdlpPotBaseUrl: null,
+    ytdlpCookiesFile: null,
     manifestCacheTtlMs: 60_000,
     manifestRetryDelayMs: 30_000,
     mediaDeliveryMode: 'hybrid',

@@ -178,6 +178,24 @@ services:
 - How yt-dlp behaves when the provider is unreachable or fails to generate a token is not verified with `fetch_pot=always`, so a provider outage may fail resolutions. The relay does not log yt-dlp's stderr on success; check the provider container's logs.
 - PO Tokens do not guarantee that the bot check is bypassed.
 
+### Cookies (optional)
+
+PO Tokens do not guarantee passing the bot check, and a logged-in session is a stronger signal. Set `YTDLP_COOKIES_FILE` to the absolute path of a Netscape-format cookies file to have yt-dlp use it. Cookies are strictly opportunistic, because they expire within days to weeks:
+
+- yt-dlp receives `--cookies <path>` for every invocation (Playlist listing, video resolution, download) only while the file exists and is non-empty. Placing, removing, or emptying the file takes effect on the next invocation with no restart or config change. When the variable is unset, no cookie arguments are added.
+- If an invocation that used cookies fails for any reason, it is retried once without cookies and the retry's result is used, so a stale or malformed file that makes yt-dlp fail does not become a new failure mode. A run that exits successfully with unusable output is not retried. Each fallback logs a `ytdlp.cookies.fallback` warning (never the cookie contents). In the worst case one invocation takes twice `YTDLP_TIMEOUT_MS`.
+- yt-dlp writes refreshed cookies back to the file, so mount it writable on a persistent volume, not read-only. Several yt-dlp processes can run at once and write the same file, so keep a backup copy.
+- The file is a credential: never commit it, and set its permissions to 600.
+
+```yaml
+services:
+  relay:
+    environment:
+      YTDLP_COOKIES_FILE: /app/data/cookies.txt
+    volumes:
+      - ./data:/app/data # place cookies.txt here; keep it writable
+```
+
 ## Logs
 
 Logs go to stdout / stderr as one JSON object per line. Each line has `timestamp`, `level`, `event`, and `message`, plus `request_id`, `operation_id`, duration, and Playlist / video IDs where relevant. The `X-Request-Id` HTTP response header matches the log `request_id`.

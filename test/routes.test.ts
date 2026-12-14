@@ -63,6 +63,7 @@ const config: AppConfig = {
   defaultMaxSlots: 100,
   ytdlpTimeoutMs: 1000,
   ytdlpPotBaseUrl: null,
+  ytdlpCookiesFile: null,
   // Use a long TTL and seed the memory cache directly with primeManifestCacheForTests(), so a real yt-dlp
   // is never launched via GET /manifest.json during tests.
   manifestCacheTtlMs: 60_000,

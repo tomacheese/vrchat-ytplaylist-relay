@@ -372,6 +372,38 @@ test('loadConfig reads YTDLP_POT_BASE_URL and strips trailing slashes', () => {
   )
 })
 
+test('loadConfig leaves ytdlpCookiesFile null when YTDLP_COOKIES_FILE is unset or blank', () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-config-cookies-'))
+  const configPath = path.join(tempDir, 'missing.json')
+  try {
+    vi.stubEnv('YTDLP_COOKIES_FILE', undefined)
+    assert.equal(loadConfig({ configPath }).ytdlpCookiesFile, null)
+    vi.stubEnv('YTDLP_COOKIES_FILE', '  ')
+    assert.equal(loadConfig({ configPath }).ytdlpCookiesFile, null)
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+test('loadConfig reads YTDLP_COOKIES_FILE trimmed, and an override wins', () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-config-cookies-'))
+  const configPath = path.join(tempDir, 'missing.json')
+  try {
+    vi.stubEnv('YTDLP_COOKIES_FILE', ' /data/cookies.txt ')
+    assert.equal(
+      loadConfig({ configPath }).ytdlpCookiesFile,
+      '/data/cookies.txt'
+    )
+    assert.equal(
+      loadConfig({ configPath, ytdlpCookiesFile: '/other/cookies.txt' })
+        .ytdlpCookiesFile,
+      '/other/cookies.txt'
+    )
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
 test('loadConfig rejects an invalid YTDLP_POT_BASE_URL', () => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-config-pot-'))
   const configPath = path.join(tempDir, 'missing.json')

@@ -89,6 +89,7 @@ function startRelayWarmups(config: AppConfig): void {
         resolveVideoInfo(warmup.videoId, {
           ytdlpPath: config.ytdlpPath,
           potBaseUrl: config.ytdlpPotBaseUrl,
+          cookiesFile: config.ytdlpCookiesFile,
           timeoutMs: config.ytdlpTimeoutMs,
           cacheTtlMs: config.manifestCacheTtlMs,
         })
@@ -177,6 +178,7 @@ function runRefresh(
           const entries = await fetchPlaylistEntries(playlistId, {
             ytdlpPath: config.ytdlpPath,
             potBaseUrl: config.ytdlpPotBaseUrl,
+            cookiesFile: config.ytdlpCookiesFile,
             timeoutMs: config.ytdlpTimeoutMs,
           })
           const { state, manifest } = await withSlotStateLock(

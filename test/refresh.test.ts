@@ -40,6 +40,7 @@ function baseConfig(
     defaultMaxSlots: 100,
     ytdlpTimeoutMs: 1000,
     ytdlpPotBaseUrl: null,
+    ytdlpCookiesFile: null,
     manifestCacheTtlMs: 60_000,
     manifestRetryDelayMs: 30_000,
     mediaDeliveryMode: 'redirect',
@@ -339,6 +340,40 @@ process.stdout.write(${JSON.stringify(JSON.stringify({ entries: [] }))})
       '--extractor-args',
       'youtube:fetch_pot=always',
     ])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('refreshPlaylist passes ytdlpCookiesFile from the config to yt-dlp', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-refresh-cookies-'))
+  const scriptPath = path.join(dir, 'fake-ytdlp.mjs')
+  const argvPath = path.join(dir, 'argv.json')
+  const cookiesPath = path.join(dir, 'cookies.txt')
+  fs.writeFileSync(cookiesPath, '# Netscape HTTP Cookie File\n')
+  fs.writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env node
+import fs from 'node:fs'
+fs.writeFileSync(${JSON.stringify(argvPath)}, JSON.stringify(process.argv.slice(2)))
+process.stdout.write(${JSON.stringify(JSON.stringify({ entries: [] }))})
+`
+  )
+  fs.chmodSync(scriptPath, 0o755)
+  const config = baseConfig('pl-cookies', {
+    dataDir: dir,
+    ytdlpPath: scriptPath,
+    ytdlpCookiesFile: cookiesPath,
+  })
+
+  try {
+    const result = await refreshPlaylist(config, 'pl-cookies', {
+      warmRelayVideos: false,
+    })
+
+    assert.equal(result.ok, true)
+    const argv = JSON.parse(fs.readFileSync(argvPath, 'utf8')) as string[]
+    assert.equal(argv[argv.indexOf('--cookies') + 1], cookiesPath)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

@@ -3,17 +3,19 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import {
   downloadVideo,
   fetchPlaylistEntries,
   resolveVideoJson,
   YtdlpError,
 } from '../src/ytdlp'
+import { logger } from '../src/logger'
 
 let tempDir: string | undefined
 
 afterEach(() => {
+  vi.restoreAllMocks()
   if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true })
   tempDir = undefined
 })
@@ -331,6 +333,7 @@ const operations: [
     ytdlpPath: string
     timeoutMs: number
     potBaseUrl?: string | null
+    cookiesFile?: string | null
   }) => Promise<unknown>,
 ][] = [
   ['fetchPlaylistEntries', (options) => fetchPlaylistEntries('PLabc', options)],
@@ -370,3 +373,190 @@ for (const [name, run] of operations) {
     }
   })
 }
+
+const COOKIES_FLAG = '--cookies'
+const SENTINEL = 'SENTINEL-COOKIE-VALUE'
+
+type FakeMode = 'ok' | 'always-fail' | 'fail-with-cookies'
+
+/** Fake yt-dlp that appends one JSON argv line per invocation to `invocations.log`. */
+function cookieFake(mode: FakeMode): {
+  scriptPath: string
+  cookiesPath: string
+  invocations: () => string[][]
+} {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-ytdlp-cookies-'))
+  const scriptPath = path.join(tempDir, 'fake-ytdlp.mjs')
+  const logPath = path.join(tempDir, 'invocations.log')
+  const cookiesPath = path.join(tempDir, 'cookies.txt')
+  fs.writeFileSync(cookiesPath, `# Netscape HTTP Cookie File\n${SENTINEL}\n`)
+  fs.writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env node
+import fs from 'node:fs'
+import path from 'node:path'
+const args = process.argv.slice(2)
+fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + String.fromCharCode(10))
+const template = args.includes('-o') ? args[args.indexOf('-o') + 1] : undefined
+const withCookies = args.includes('--cookies')
+const mode = ${JSON.stringify(mode)}
+if (template && !withCookies && args.includes('--max-filesize')) {
+  const leftover = path.join(path.dirname(template), 'leftover.bin')
+  if (fs.existsSync(leftover)) process.exit(2)
+}
+if (mode === 'always-fail' || (mode === 'fail-with-cookies' && withCookies)) {
+  if (template && args.includes('--max-filesize')) {
+    fs.writeFileSync(path.join(path.dirname(template), 'leftover.bin'), Buffer.alloc(1000))
+  }
+  process.exit(1)
+}
+if (template) fs.writeFileSync(template.replace('%(ext)s', 'mp4'), 'video')
+else process.stdout.write(JSON.stringify({ entries: [] }))
+`,
+    { mode: 0o755 }
+  )
+  return {
+    scriptPath,
+    cookiesPath,
+    invocations: () =>
+      fs
+        .readFileSync(logPath, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as string[]),
+  }
+}
+
+function withoutCookies(argv: string[]): string[] {
+  const index = argv.indexOf(COOKIES_FLAG)
+  return index === -1
+    ? argv
+    : [...argv.slice(0, index), ...argv.slice(index + 2)]
+}
+
+for (const [name, run] of operations) {
+  test(`${name} passes --cookies after the PO Token args when the cookies file exists and is non-empty`, async () => {
+    const { scriptPath, cookiesPath, invocations } = cookieFake('ok')
+    await run({
+      ytdlpPath: scriptPath,
+      timeoutMs: 5000,
+      potBaseUrl: 'http://bgutil-provider:4416',
+      cookiesFile: cookiesPath,
+    })
+    const [argv, ...rest] = invocations()
+    assert.equal(rest.length, 0)
+    const cookiesIndex = argv.indexOf(COOKIES_FLAG)
+    assert.notEqual(cookiesIndex, -1)
+    assert.equal(argv[cookiesIndex + 1], cookiesPath)
+    assert.ok(argv.indexOf(EXTRACTOR_ARGS_FLAG) < cookiesIndex)
+  })
+
+  test(`${name} adds no --cookies when the file is unset, null, missing, empty or a directory`, async () => {
+    const { scriptPath, invocations } = cookieFake('ok')
+    const dir = path.dirname(scriptPath)
+    const emptyPath = path.join(dir, 'empty.txt')
+    fs.writeFileSync(emptyPath, '')
+    const candidates = [
+      undefined,
+      null,
+      path.join(dir, 'missing.txt'),
+      emptyPath,
+      dir,
+    ]
+    for (const cookiesFile of candidates) {
+      await run({ ytdlpPath: scriptPath, timeoutMs: 5000, cookiesFile })
+    }
+    const all = invocations()
+    assert.equal(all.length, candidates.length)
+    for (const argv of all) assert.equal(argv.includes(COOKIES_FLAG), false)
+  })
+
+  test(`${name} retries once without cookies when the run with cookies fails and returns the retry's result`, async () => {
+    const { scriptPath, cookiesPath, invocations } =
+      cookieFake('fail-with-cookies')
+    vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+    await run({
+      ytdlpPath: scriptPath,
+      timeoutMs: 5000,
+      potBaseUrl: 'http://bgutil-provider:4416',
+      cookiesFile: cookiesPath,
+    })
+    const all = invocations()
+    assert.equal(all.length, 2)
+    assert.equal(all[0].includes(COOKIES_FLAG), true)
+    assert.deepEqual(all[1], withoutCookies(all[0]))
+    assert.equal(warnSpy.mock.calls.length, 1)
+    assert.equal(warnSpy.mock.calls[0][0], 'ytdlp.cookies.fallback')
+  })
+
+  test(`${name} rejects with the retry's error after exactly two runs when both fail`, async () => {
+    const { scriptPath, cookiesPath, invocations } = cookieFake('always-fail')
+    vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+    vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+    await assert.rejects(
+      run({ ytdlpPath: scriptPath, timeoutMs: 5000, cookiesFile: cookiesPath }),
+      (error: unknown) => error instanceof YtdlpError
+    )
+    assert.equal(invocations().length, 2)
+  })
+
+  test(`${name} does not retry a failed run that did not use cookies`, async () => {
+    const { scriptPath, invocations } = cookieFake('always-fail')
+    vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+    await assert.rejects(
+      run({ ytdlpPath: scriptPath, timeoutMs: 5000, cookiesFile: null }),
+      (error: unknown) => error instanceof YtdlpError
+    )
+    assert.equal(invocations().length, 1)
+    assert.equal(warnSpy.mock.calls.length, 0)
+  })
+
+  test(`${name} logs no fallback warning when the run with cookies succeeds`, async () => {
+    const { scriptPath, cookiesPath } = cookieFake('ok')
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+    await run({
+      ytdlpPath: scriptPath,
+      timeoutMs: 5000,
+      cookiesFile: cookiesPath,
+    })
+    assert.equal(warnSpy.mock.calls.length, 0)
+  })
+}
+
+test('the cookie fallback logs neither cookie file contents nor its path', async () => {
+  const { scriptPath, cookiesPath } = cookieFake('fail-with-cookies')
+  const output: string[] = []
+  for (const method of ['log', 'warn', 'error'] as const) {
+    vi.spyOn(console, method).mockImplementation((line: unknown) => {
+      output.push(String(line))
+    })
+  }
+  await resolveVideoJson('abcdefghijk', {
+    ytdlpPath: scriptPath,
+    timeoutMs: 5000,
+    cookiesFile: cookiesPath,
+  })
+  const joined = output.join('\n')
+  assert.ok(joined.includes('ytdlp.cookies.fallback'))
+  assert.equal(joined.includes(SENTINEL), false)
+  assert.equal(joined.includes(cookiesPath), false)
+})
+
+test('downloadVideo retries from an empty temp directory after a failed cookie run left files over the size limit', async () => {
+  const { scriptPath, cookiesPath, invocations } =
+    cookieFake('fail-with-cookies')
+  vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+  vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+  const destPath = path.join(path.dirname(scriptPath), 'cached.mp4')
+  await downloadVideo('abcdefghijk', destPath, {
+    ytdlpPath: scriptPath,
+    timeoutMs: 5000,
+    maxHeight: 1080,
+    maxBytes: 100,
+    cookiesFile: cookiesPath,
+  })
+  assert.equal(invocations().length, 2)
+  assert.equal(fs.readFileSync(destPath, 'utf8'), 'video')
+})

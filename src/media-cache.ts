@@ -219,6 +219,7 @@ async function downloadAndCache(
             await downloadVideo(videoId, filePath, {
               ytdlpPath: config.ytdlpPath,
               potBaseUrl: config.ytdlpPotBaseUrl,
+              cookiesFile: config.ytdlpCookiesFile,
               timeoutMs: config.mediaDownloadTimeoutMs,
               maxHeight: config.mediaMaxHeight,
               maxBytes: config.mediaCacheMaxBytes,
