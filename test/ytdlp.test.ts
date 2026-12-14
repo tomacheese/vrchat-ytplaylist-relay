@@ -354,13 +354,12 @@ for (const [name, run] of operations) {
       timeoutMs: 5000,
       potBaseUrl: 'http://bgutil-provider:4416',
     })
-    const argv = readArgv(argvPath)
-    const index = argv.indexOf(EXTRACTOR_ARGS_FLAG)
-    assert.notEqual(index, -1)
-    assert.equal(
-      argv[index + 1],
-      'youtubepot-bgutilhttp:base_url=http://bgutil-provider:4416'
-    )
+    assert.deepEqual(readArgv(argvPath).slice(0, 4), [
+      EXTRACTOR_ARGS_FLAG,
+      'youtubepot-bgutilhttp:base_url=http://bgutil-provider:4416',
+      EXTRACTOR_ARGS_FLAG,
+      'youtube:fetch_pot=always',
+    ])
   })
 
   test(`${name} adds no extractor args when potBaseUrl is unset or null`, async () => {

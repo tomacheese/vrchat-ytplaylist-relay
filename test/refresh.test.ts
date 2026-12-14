@@ -333,10 +333,12 @@ process.stdout.write(${JSON.stringify(JSON.stringify({ entries: [] }))})
 
     assert.equal(result.ok, true)
     const argv = JSON.parse(fs.readFileSync(argvPath, 'utf8')) as string[]
-    assert.equal(
-      argv[argv.indexOf('--extractor-args') + 1],
-      'youtubepot-bgutilhttp:base_url=http://bgutil-provider:4416'
-    )
+    assert.deepEqual(argv.slice(0, 4), [
+      '--extractor-args',
+      'youtubepot-bgutilhttp:base_url=http://bgutil-provider:4416',
+      '--extractor-args',
+      'youtube:fetch_pot=always',
+    ])
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
