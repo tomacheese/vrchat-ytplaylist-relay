@@ -5,6 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, test, vi } from 'vitest'
 import type { AppConfig } from '../src/config'
+import { resolveVideoInfo } from '../src/live-resolve'
+import { logger } from '../src/logger'
 
 vi.mock('../src/live-resolve', () => ({
   resolveVideoInfo: vi.fn((videoId: string) =>
@@ -26,6 +28,7 @@ let closeDelayMs = 1
 
 function makeSpawnMock() {
   const killMocks: ReturnType<typeof vi.fn>[] = []
+  const emitters: EventEmitter[] = []
   const spawnMock = vi.fn((_cmd: string, args: string[]) => {
     const [playlistPath] = args.slice(-1)
     const outDir = path.dirname(playlistPath)
@@ -45,13 +48,15 @@ function makeSpawnMock() {
     })
     emitter.kill = kill
     killMocks.push(kill)
+    emitters.push(emitter)
     return emitter
   })
-  return { spawnMock, killMocks }
+  return { spawnMock, killMocks, emitters }
 }
 
 let spawnMock: ReturnType<typeof makeSpawnMock>['spawnMock']
 let killMocks: ReturnType<typeof makeSpawnMock>['killMocks']
+let emitters: ReturnType<typeof makeSpawnMock>['emitters']
 
 vi.mock('node:child_process', () => ({
   spawn: (...args: [string, string[]]) => spawnMock(...args),
@@ -72,8 +77,10 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     ytdlpCookiesFile: null,
     manifestCacheTtlMs: 60_000,
     manifestRetryDelayMs: 30_000,
-    mediaDeliveryMode: 'redirect',
-    liveDeliveryMode: 'proxy',
+    vodDelivery: 'redirect',
+    liveDelivery: 'proxy',
+    deliveryFallback: 'none',
+    vodBackgroundCache: false,
     liveRelayOutDir: outDirRoot ?? '',
     liveRelayIdleTtlMs: 5 * 60 * 1000,
     liveRelayMaxBytes: 10 * 1024 * 1024 * 1024,
@@ -96,6 +103,7 @@ beforeEach(async () => {
   const mocks = makeSpawnMock()
   spawnMock = mocks.spawnMock
   killMocks = mocks.killMocks
+  emitters = mocks.emitters
   outDirRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-live-relay-test-'))
 })
 
@@ -284,6 +292,7 @@ test('a relay still starting up is never evicted by another videoId eviction sca
     })
     emitter.kill = kill
     killMocks.push(kill)
+    emitters.push(emitter)
     return emitter
   })
 
@@ -407,4 +416,152 @@ test('the first ensureLiveRelay removes only relay-generated leftovers and never
   assert.ok(fs.existsSync(path.join(root, 'cache', 'video.mp4')))
   assert.ok(fs.existsSync(path.join(lookalike, 'user-data.db')))
   assert.ok(fs.existsSync(result.outDir))
+})
+
+async function waitFor(condition: () => boolean): Promise<void> {
+  const deadline = Date.now() + 1000
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error('condition not met in time')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+/** The output playlist path ffmpeg was started with (last argument of the spawn call). */
+function playlistPathOf(callIndex: number): string {
+  return spawnMock.mock.calls[callIndex][1].at(-1) ?? ''
+}
+
+test('an ffmpeg exit with code 0 while viewers are active restarts it into the same directory with a fresh resolve', async () => {
+  const { ensureLiveRelay } = await import('../src/live-relay')
+  const config = makeConfig()
+  const result = await ensureLiveRelay(config, 'testVideo01')
+  assert.ok('outDir' in result)
+
+  emitters[0].emit('close', 0)
+  await waitFor(() => spawnMock.mock.calls.length === 2)
+
+  assert.equal(playlistPathOf(1), playlistPathOf(0))
+  assert.equal(fs.existsSync(result.outDir), true)
+  const resolveCalls = vi.mocked(resolveVideoInfo).mock.calls
+  assert.equal(resolveCalls.at(-1)?.[1].cacheTtlMs, 0)
+})
+
+test('the fourth ffmpeg exit within the window tears the relay down and logs exhaustion', async () => {
+  const { ensureLiveRelay } = await import('../src/live-relay')
+  const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+  const config = makeConfig()
+  const result = await ensureLiveRelay(config, 'testVideo01')
+  assert.ok('outDir' in result)
+
+  for (let restart = 1; restart <= 3; restart++) {
+    emitters[restart - 1].emit('close', 0)
+    await waitFor(() => spawnMock.mock.calls.length === restart + 1)
+  }
+  emitters[3].emit('close', 0)
+  await waitFor(() => !fs.existsSync(result.outDir))
+
+  assert.equal(spawnMock.mock.calls.length, 4)
+  const exhausted = errorSpy.mock.calls.find(
+    ([event]) => event === 'relay.live.lifecycle.restart_exhausted'
+  )
+  assert.ok(exhausted)
+  assert.equal((exhausted[2] as { max_restarts: number }).max_restarts, 3)
+  errorSpy.mockRestore()
+
+  await ensureLiveRelay(config, 'testVideo01')
+  assert.equal(spawnMock.mock.calls.length, 5)
+})
+
+test('restarts older than the window do not count toward the bound', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const { ensureLiveRelay } = await import('../src/live-relay')
+  const config = makeConfig({ liveRelayIdleTtlMs: 60 * 60 * 1000 })
+  const result = await ensureLiveRelay(config, 'testVideo01')
+  assert.ok('outDir' in result)
+
+  for (let restart = 1; restart <= 3; restart++) {
+    emitters[restart - 1].emit('close', 0)
+    await waitFor(() => spawnMock.mock.calls.length === restart + 1)
+  }
+  vi.setSystemTime(Date.now() + 11 * 60 * 1000)
+  emitters[3].emit('close', 0)
+  await waitFor(() => spawnMock.mock.calls.length === 5)
+
+  assert.equal(fs.existsSync(result.outDir), true)
+})
+
+test('an ffmpeg exit after the idle TTL tears the relay down without restarting', async () => {
+  const { ensureLiveRelay } = await import('../src/live-relay')
+  const config = makeConfig({ liveRelayIdleTtlMs: 30 })
+  const result = await ensureLiveRelay(config, 'testVideo01')
+  assert.ok('outDir' in result)
+  await new Promise((resolve) => setTimeout(resolve, 60))
+
+  emitters[0].emit('close', 0)
+  await waitFor(() => !fs.existsSync(result.outDir))
+
+  assert.equal(spawnMock.mock.calls.length, 1)
+})
+
+test('an ffmpeg exit does not restart when the stream is no longer live', async () => {
+  const { ensureLiveRelay } = await import('../src/live-relay')
+  const config = makeConfig()
+  const result = await ensureLiveRelay(config, 'testVideo01')
+  assert.ok('outDir' in result)
+  vi.mocked(resolveVideoInfo).mockResolvedValueOnce({
+    isLive: false,
+    hlsIsMaster: false,
+    hlsMasterManifestUrl: 'https://manifest.googlevideo.com/vod.m3u8',
+  })
+
+  emitters[0].emit('close', 0)
+  await waitFor(() => !fs.existsSync(result.outDir))
+
+  assert.equal(spawnMock.mock.calls.length, 1)
+})
+
+test('a failed re-resolve tears the relay down without restarting', async () => {
+  const { ensureLiveRelay } = await import('../src/live-relay')
+  const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+  const config = makeConfig()
+  const result = await ensureLiveRelay(config, 'testVideo01')
+  assert.ok('outDir' in result)
+  vi.mocked(resolveVideoInfo).mockRejectedValueOnce(new Error('yt-dlp failed'))
+
+  emitters[0].emit('close', 0)
+  await waitFor(() => !fs.existsSync(result.outDir))
+
+  assert.equal(spawnMock.mock.calls.length, 1)
+  assert.ok(
+    errorSpy.mock.calls.some(
+      ([event]) => event === 'relay.live.lifecycle.failed'
+    )
+  )
+  errorSpy.mockRestore()
+})
+
+test('stopLiveRelay while a restart is resolving wins and no new ffmpeg is spawned', async () => {
+  const { ensureLiveRelay, stopLiveRelay } = await import('../src/live-relay')
+  const config = makeConfig()
+  const result = await ensureLiveRelay(config, 'testVideo01')
+  assert.ok('outDir' in result)
+  vi.mocked(resolveVideoInfo).mockImplementationOnce(
+    () =>
+      new Promise((resolve) =>
+        setTimeout(() => {
+          resolve({
+            isLive: true,
+            hlsIsMaster: false,
+            hlsMasterManifestUrl: 'https://manifest.googlevideo.com/x.m3u8',
+          })
+        }, 40)
+      )
+  )
+
+  emitters[0].emit('close', 0)
+  await stopLiveRelay('testVideo01')
+  await new Promise((resolve) => setTimeout(resolve, 80))
+
+  assert.equal(spawnMock.mock.calls.length, 1)
+  assert.equal(fs.existsSync(result.outDir), false)
 })

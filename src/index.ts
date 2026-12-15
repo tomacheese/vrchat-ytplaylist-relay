@@ -8,8 +8,10 @@ const app = createApp(config)
 app.listen(config.port, () => {
   logger.info('server.started', 'HTTP server started', {
     port: config.port,
-    media_delivery_mode: config.mediaDeliveryMode,
-    live_delivery_mode: config.liveDeliveryMode,
+    vod_delivery: config.vodDelivery,
+    live_delivery: config.liveDelivery,
+    delivery_fallback: config.deliveryFallback,
+    vod_background_cache: config.vodBackgroundCache,
     playlist_count: config.playlists.length,
   })
   if (!config.adminToken) {

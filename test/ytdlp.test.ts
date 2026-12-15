@@ -11,6 +11,11 @@ import {
   YtdlpError,
 } from '../src/ytdlp'
 import { logger } from '../src/logger'
+import { probeVideoCodec } from '../src/video-probe'
+
+vi.mock('../src/video-probe', () => ({
+  probeVideoCodec: vi.fn(() => Promise.resolve('h264')),
+}))
 
 let tempDir: string | undefined
 
@@ -627,4 +632,86 @@ describe('resolveVideoJson retry when the cookie run has no HLS format', () => {
     await resolve(scriptPath, null)
     assert.equal(invocations().length, 1)
   })
+})
+
+function argRecordingDownloader(dir: string): {
+  scriptPath: string
+  argsPath: string
+} {
+  const scriptPath = path.join(dir, 'recording-ytdlp.mjs')
+  const argsPath = path.join(dir, 'args.json')
+  fs.writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env node
+import fs from 'node:fs'
+const args = process.argv.slice(2)
+fs.writeFileSync(${JSON.stringify(argsPath)}, JSON.stringify(args))
+const template = args[args.indexOf('-o') + 1]
+fs.writeFileSync(template.replace('%(ext)s', 'mp4'), 'new video bytes')
+`,
+    { mode: 0o755 }
+  )
+  return { scriptPath, argsPath }
+}
+
+test('downloadVideo selects only AVC1 video with m4a audio', async () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-ytdlp-format-'))
+  const { scriptPath, argsPath } = argRecordingDownloader(tempDir)
+
+  await downloadVideo('abcdefghijk', path.join(tempDir, 'cached.mp4'), {
+    ytdlpPath: scriptPath,
+    timeoutMs: 5000,
+    maxHeight: 720,
+  })
+
+  const args = JSON.parse(fs.readFileSync(argsPath, 'utf8')) as string[]
+  assert.equal(
+    args[args.indexOf('-f') + 1],
+    'bestvideo[vcodec^=avc1][height<=720]+bestaudio[ext=m4a]/best[vcodec^=avc1][height<=720]'
+  )
+  assert.equal(args.includes('-S'), false)
+})
+
+test('downloadVideo rejects a non-H.264 result without replacing the existing file', async () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-ytdlp-codec-'))
+  const { scriptPath } = argRecordingDownloader(tempDir)
+  const destPath = path.join(tempDir, 'cached.mp4')
+  fs.writeFileSync(destPath, 'existing')
+  vi.mocked(probeVideoCodec).mockResolvedValueOnce('vp9')
+
+  await assert.rejects(
+    downloadVideo('abcdefghijk', destPath, {
+      ytdlpPath: scriptPath,
+      timeoutMs: 5000,
+      maxHeight: 1080,
+    }),
+    { message: 'Downloaded video abcdefghijk is vp9, expected h264' }
+  )
+
+  assert.equal(fs.readFileSync(destPath, 'utf8'), 'existing')
+  assert.deepEqual(
+    fs.readdirSync(tempDir).filter((name) => name.includes('.download-')),
+    []
+  )
+})
+
+test('downloadVideo treats a probe failure as a download failure', async () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-ytdlp-probe-'))
+  const { scriptPath } = argRecordingDownloader(tempDir)
+  const destPath = path.join(tempDir, 'cached.mp4')
+  vi.mocked(probeVideoCodec).mockRejectedValueOnce(new Error('no ffprobe'))
+
+  await assert.rejects(
+    downloadVideo('abcdefghijk', destPath, {
+      ytdlpPath: scriptPath,
+      timeoutMs: 5000,
+      maxHeight: 1080,
+    }),
+    {
+      message: 'Failed to probe the codec of downloaded video abcdefghijk',
+      stderr: 'no ffprobe',
+    }
+  )
+
+  assert.equal(fs.existsSync(destPath), false)
 })

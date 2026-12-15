@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { logger } from './logger'
 import type { YtdlpFlatEntry } from './types'
+import { probeVideoCodec } from './video-probe'
 
 /** Thrown when launching yt-dlp, running it, or parsing its output fails. `stderr` keeps yt-dlp's raw output. */
 export class YtdlpError extends Error {
@@ -539,9 +540,11 @@ export interface DownloadVideoOptions extends RunYtdlpOptions {
 }
 
 /**
- * Downloads a video with yt-dlp and places it at `destPath` as mp4 (for the "proxy" delivery mode).
+ * Downloads a video with yt-dlp and places it at `destPath` as mp4 (for VOD "proxy" delivery and the background cache).
  *
- * - Picks the best-quality format at or below `maxHeight`. YouTube no longer offers progressive
+ * - Picks the best-quality AVC1 (H.264) format at or below `maxHeight`. This is a filter, not a preference:
+ *   VRChat's player cannot decode VP9, so a video without an AVC1 stream fails instead of caching a
+ *   file nobody can play. YouTube no longer offers progressive
  *   (video+audio) mp4, so video (DASH) and audio (DASH) are fetched separately and merged with
  *   ffmpeg (`--merge-output-format mp4`). `--remux-video mp4` is also passed for the fallback case
  *   where only a single format exists, so the container is mp4 without re-encoding
@@ -562,7 +565,7 @@ export async function downloadVideo(
     const outputTemplate = path.join(tmpDir, 'video.%(ext)s')
     const args = [
       '-f',
-      `bestvideo[height<=${options.maxHeight}]+bestaudio/best[height<=${options.maxHeight}]`,
+      `bestvideo[vcodec^=avc1][height<=${options.maxHeight}]+bestaudio[ext=m4a]/best[vcodec^=avc1][height<=${options.maxHeight}]`,
       '--merge-output-format',
       'mp4',
       '--remux-video',
@@ -605,6 +608,19 @@ export async function downloadVideo(
         `Video exceeds the cache size limit (${options.maxBytes} bytes)`,
         '',
         'EFBIG'
+      )
+    }
+
+    const codec = await probeVideoCodec(producedPath).catch((err: unknown) => {
+      throw new YtdlpError(
+        `Failed to probe the codec of downloaded video ${videoId}`,
+        (err as Error).message
+      )
+    })
+    if (codec !== 'h264') {
+      throw new YtdlpError(
+        `Downloaded video ${videoId} is ${codec}, expected h264`,
+        ''
       )
     }
 

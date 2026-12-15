@@ -14,8 +14,10 @@ export function rootRouter(config: AppConfig): Router {
     res.status(200).json({
       name: 'vrchat-ytplaylist-relay',
       status: 'ok',
-      mediaDeliveryMode: config.mediaDeliveryMode,
-      liveDeliveryMode: config.liveDeliveryMode,
+      vodDelivery: config.vodDelivery,
+      liveDelivery: config.liveDelivery,
+      deliveryFallback: config.deliveryFallback,
+      vodBackgroundCache: config.vodBackgroundCache,
       playlists: config.playlists.map((p) => p.playlistId),
       endpoints: {
         health: '/health',

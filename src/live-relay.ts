@@ -28,9 +28,17 @@ const STOP_GRACE_MS = 5000
  */
 const FIRST_SEGMENT_TIMEOUT_MS = 30_000
 
+/**
+ * A live relay whose ffmpeg exits while viewers are still fetching it (typically an expired upstream URL)
+ * is restarted at most `MAX_RESTARTS` times within any `RESTART_WINDOW_MS`.
+ */
+const MAX_RESTARTS = 3
+const RESTART_WINDOW_MS = 10 * 60 * 1000
+
 /** Per-videoId live relay state. */
 interface LiveRelayState {
   videoId: string
+  /** The current ffmpeg process; replaced when the relay is restarted. */
   ffmpegProcess: ChildProcess
   outDir: string
   /** Non-null once the first segment is written (i.e. playable). */
@@ -43,8 +51,13 @@ interface LiveRelayState {
    * Never resolved on success.
    */
   startupFailure: Promise<Error>
-  /** Resolves when the ffmpeg process closes; `stopLiveRelay` waits on it before `fs.rm`. */
+  /** Resolves when the current ffmpeg process closes; `stopLiveRelay` waits on it before `fs.rm`. */
   exited: Promise<void>
+  /** Settle `startupFailure` / `exited` for the current process generation. */
+  signalStartupFailure: (err: Error) => void
+  signalExited: () => void
+  /** Times of the restarts within the sliding window; survives respawns of ffmpeg for this relay. */
+  restartTimes: number[]
 }
 
 /** Prevents concurrent `ensureLiveRelay()` calls for one videoId from spawning ffmpeg twice (same idea as downloadMutex in media-cache.ts). */
@@ -347,65 +360,141 @@ async function awaitPlayback(
   return { outDir: state.outDir, playlistFileName: LIVE_PLAYLIST_FILE_NAME }
 }
 
-/** Starts a new live relay (caller has verified no state exists in the Map). */
-async function startLiveRelay(
+/** Resolves the video for a relay; `bypassCache` forces a fresh yt-dlp run (used when restarting after an exit). */
+function resolveFor(
   config: AppConfig,
-  videoId: string
-): Promise<{ outDir: string; playlistFileName: string } | { error: string }> {
-  // Validate before calling yt-dlp (resolveVideoInfo): avoids a pointless call for an invalid
-  // videoId and guarantees every later path construction goes through this check.
-  let outDir: string
-  try {
-    outDir = liveRelayDirFor(config, videoId)
-  } catch (err) {
-    return { error: (err as Error).message }
-  }
-
-  const info = await resolveVideoInfo(videoId, {
+  videoId: string,
+  bypassCache: boolean
+): ReturnType<typeof resolveVideoInfo> {
+  return resolveVideoInfo(videoId, {
     ytdlpPath: config.ytdlpPath,
     potBaseUrl: config.ytdlpPotBaseUrl,
     cookiesFile: config.ytdlpCookiesFile,
     timeoutMs: config.ytdlpTimeoutMs,
-    cacheTtlMs: config.manifestCacheTtlMs,
+    cacheTtlMs: bypassCache ? 0 : config.manifestCacheTtlMs,
   })
-  if (!info.hlsMasterManifestUrl) {
-    return { error: 'failed to resolve HLS manifest' }
-  }
+}
 
-  // VOD without a single audio-bearing variant (hlsIsMaster): mux per segment on demand instead
-  // of keeping an ffmpeg process alive (`vod-relay.ts`).
-  if (info.hlsIsMaster && !info.isLive) {
-    return ensureVodRelay(config, videoId, outDir, info.hlsMasterManifestUrl)
-  }
-
-  await fs.promises.mkdir(outDir, { recursive: true })
-  const ffmpegProcess = startFfmpeg(outDir, info.hlsMasterManifestUrl)
-
+/** Fresh startup-failure / exit signals for one ffmpeg process generation. */
+function processSignals(): Pick<
+  LiveRelayState,
+  'startupFailure' | 'signalStartupFailure' | 'exited' | 'signalExited'
+> {
   const { promise: startupFailure, resolve: signalStartupFailure } =
     Promise.withResolvers<Error>()
   const { promise: exited, resolve: signalExited }: PromiseWithResolvers<void> =
     Promise.withResolvers()
+  return { startupFailure, signalStartupFailure, exited, signalExited }
+}
 
+/** Removes a relay that is still registered as `state` and deletes its files. */
+function tearDownRelay(state: LiveRelayState): void {
+  if (relays.get(state.videoId) !== state) return
+  relays.delete(state.videoId)
+  fs.promises
+    .rm(state.outDir, { recursive: true, force: true })
+    .catch((error: unknown) => {
+      logger.warn(
+        'relay.live.cleanup.failed',
+        'Failed to remove live relay files',
+        { video_id: state.videoId, error }
+      )
+    })
+}
+
+/**
+ * Restarts the relay's ffmpeg into the same output directory after an unexpected exit, with a freshly
+ * resolved URL. Tears the relay down when the restart bound is exhausted, the stream is no longer live,
+ * or the re-resolve fails.
+ */
+async function restartLiveRelay(
+  config: AppConfig,
+  state: LiveRelayState,
+  exitCode: number | null
+): Promise<void> {
+  const { videoId, operationId } = state
   const now = Date.now()
-  const operationId = logger.newOperationId()
-  const state: LiveRelayState = {
-    videoId,
-    ffmpegProcess,
-    outDir,
-    playlistPath: null,
-    startedAt: now,
-    operationId,
-    lastAccessedAt: now,
-    startupFailure,
-    exited,
+  state.restartTimes = state.restartTimes.filter(
+    (time) => now - time < RESTART_WINDOW_MS
+  )
+  if (state.restartTimes.length >= MAX_RESTARTS) {
+    logger.error(
+      'relay.live.lifecycle.restart_exhausted',
+      'Live relay restarts exhausted',
+      {
+        video_id: videoId,
+        operation: 'relay.live',
+        operation_id: operationId,
+        exit_code: exitCode ?? 'signal',
+        restart_count: state.restartTimes.length,
+        max_restarts: MAX_RESTARTS,
+        window_ms: RESTART_WINDOW_MS,
+        process_id: state.ffmpegProcess.pid,
+      }
+    )
+    tearDownRelay(state)
+    return
   }
-  relays.set(videoId, state)
-  logger.info('relay.live.lifecycle.started', 'Live relay started', {
+  state.restartTimes.push(now)
+
+  let url: string | null
+  try {
+    const info = await resolveFor(config, videoId, true)
+    url = info.isLive ? info.hlsMasterManifestUrl : null
+  } catch (err) {
+    logger.error(
+      'relay.live.lifecycle.failed',
+      'Failed to re-resolve live relay',
+      {
+        video_id: videoId,
+        operation: 'relay.live',
+        operation_id: operationId,
+        error: err,
+      }
+    )
+    tearDownRelay(state)
+    return
+  }
+  if (url === null) {
+    logger.info(
+      'relay.live.lifecycle.stopped',
+      'Live stream is no longer live',
+      {
+        video_id: videoId,
+        operation: 'relay.live',
+        operation_id: operationId,
+        exit_code: exitCode ?? 'signal',
+        duration_ms: Date.now() - state.startedAt,
+      }
+    )
+    tearDownRelay(state)
+    return
+  }
+
+  // No await between this check and the spawn, so a concurrent stopLiveRelay() always wins.
+  if (relays.get(videoId) !== state) return
+  state.ffmpegProcess = startFfmpeg(state.outDir, url)
+  Object.assign(state, processSignals())
+  logger.info('relay.live.lifecycle.restarted', 'Live relay restarted', {
     video_id: videoId,
     operation: 'relay.live',
     operation_id: operationId,
-    process_id: ffmpegProcess.pid,
+    exit_code: exitCode ?? 'signal',
+    restart_count: state.restartTimes.length,
+    process_id: state.ffmpegProcess.pid,
   })
+  // eslint-disable-next-line @typescript-eslint/no-use-before-define -- mutually recursive with attachFfmpeg
+  attachFfmpeg(config, state)
+}
+
+/**
+ * Wires logging and exit handling to the relay's current ffmpeg process. An exit while the relay is
+ * still registered is unexpected (a deliberate stop removes it first): it is restarted if viewers are
+ * still active, otherwise cleaned up.
+ */
+function attachFfmpeg(config: AppConfig, state: LiveRelayState): void {
+  const { videoId, operationId, ffmpegProcess } = state
+  const { signalStartupFailure, signalExited } = state
 
   const STDERR_TAIL_MAX = 4000
   let stderrTail = ''
@@ -425,28 +514,35 @@ async function startLiveRelay(
     })
     signalStartupFailure(err)
     signalExited()
-    if (relays.get(videoId) !== state) return
-    relays.delete(videoId)
-    fs.promises
-      .rm(outDir, { recursive: true, force: true })
-      .catch((error: unknown) => {
-        logger.warn(
-          'relay.live.cleanup.failed',
-          'Failed to remove live relay files',
-          { video_id: videoId, error }
-        )
-      })
+    tearDownRelay(state)
   })
 
   ffmpegProcess.on('close', (code) => {
     signalExited()
-    // Clean up only if the Map still holds this handler's state. If stopLiveRelay() / eviction
-    // already removed or restarted this videoId, deleting here would clobber the new state and
-    // outDir (outDir is deterministic per videoId).
-    // A close caused by stopLiveRelay() never reaches here (already removed from the Map), so a
-    // non-zero code here is always an unexpected exit.
-    if (relays.get(videoId) !== state) return
-    relays.delete(videoId)
+    // Act only if this state and process are still current; otherwise a stop or restart already owns
+    // the deterministic outDir.
+    if (relays.get(videoId) !== state || state.ffmpegProcess !== ffmpegProcess)
+      return
+
+    const viewersActive =
+      Date.now() - state.lastAccessedAt < config.liveRelayIdleTtlMs
+    if (viewersActive && state.playlistPath !== null) {
+      restartLiveRelay(config, state, code).catch((err: unknown) => {
+        logger.error(
+          'relay.live.lifecycle.failed',
+          'Live relay restart failed',
+          {
+            video_id: videoId,
+            operation: 'relay.live',
+            operation_id: operationId,
+            error: err,
+          }
+        )
+        tearDownRelay(state)
+      })
+      return
+    }
+
     if (code === 0) {
       logger.info('relay.live.lifecycle.stopped', 'Live relay stopped', {
         video_id: videoId,
@@ -474,16 +570,59 @@ async function startLiveRelay(
       )
       signalStartupFailure(new Error(`ffmpeg exited with code ${String(code)}`))
     }
-    fs.promises
-      .rm(outDir, { recursive: true, force: true })
-      .catch((error: unknown) => {
-        logger.warn(
-          'relay.live.cleanup.failed',
-          'Failed to remove live relay files',
-          { video_id: videoId, error }
-        )
-      })
+    tearDownRelay(state)
   })
+}
+
+/** Starts a new live relay (caller has verified no state exists in the Map). */
+async function startLiveRelay(
+  config: AppConfig,
+  videoId: string
+): Promise<{ outDir: string; playlistFileName: string } | { error: string }> {
+  // Validate before calling yt-dlp (resolveVideoInfo): avoids a pointless call for an invalid
+  // videoId and guarantees every later path construction goes through this check.
+  let outDir: string
+  try {
+    outDir = liveRelayDirFor(config, videoId)
+  } catch (err) {
+    return { error: (err as Error).message }
+  }
+
+  const info = await resolveFor(config, videoId, false)
+  if (!info.hlsMasterManifestUrl) {
+    return { error: 'failed to resolve HLS manifest' }
+  }
+
+  // VOD without a single audio-bearing variant (hlsIsMaster): mux per segment on demand instead
+  // of keeping an ffmpeg process alive (`vod-relay.ts`).
+  if (info.hlsIsMaster && !info.isLive) {
+    return ensureVodRelay(config, videoId, outDir, info.hlsMasterManifestUrl)
+  }
+
+  await fs.promises.mkdir(outDir, { recursive: true })
+  const ffmpegProcess = startFfmpeg(outDir, info.hlsMasterManifestUrl)
+
+  const now = Date.now()
+  const operationId = logger.newOperationId()
+  const state: LiveRelayState = {
+    videoId,
+    ffmpegProcess,
+    outDir,
+    playlistPath: null,
+    startedAt: now,
+    operationId,
+    lastAccessedAt: now,
+    ...processSignals(),
+    restartTimes: [],
+  }
+  relays.set(videoId, state)
+  logger.info('relay.live.lifecycle.started', 'Live relay started', {
+    video_id: videoId,
+    operation: 'relay.live',
+    operation_id: operationId,
+    process_id: ffmpegProcess.pid,
+  })
+  attachFfmpeg(config, state)
 
   return awaitPlayback(state)
 }

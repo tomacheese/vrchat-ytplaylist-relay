@@ -105,25 +105,44 @@ pnpm refresh
 pnpm refresh PLxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-## Video delivery modes
+## Video delivery
 
-VOD and Live are configured separately. `MEDIA_DELIVERY_MODE` applies to VOD and `LIVE_DELIVERY_MODE` to live streams. Both default to `redirect`.
+Delivery is configured by mechanism per video kind, plus one failure policy.
 
-| Value            | Behavior                                                                                                                                                           | Requirements                                            |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
-| `redirect`       | Returns an HTTP `302` to the YouTube watch URL                                                                                                                     | None                                                    |
-| `relay`          | `302` to a URL that serves the HLS resolved by server-side yt-dlp. For VOD with a separate audio rendition, the requested segment is muxed with ffmpeg on delivery | yt-dlp. For VOD muxing, ffmpeg and temporary disk space |
-| `relay-redirect` | `302` to the YouTube watch URL if relay resolution or preparation fails                                                                                            | Same as `relay`                                         |
-| `proxy`          | VOD is downloaded and served from the disk cache. Live HLS is republished locally with ffmpeg                                                                      | yt-dlp, ffmpeg, disk space                              |
-| `hybrid`         | VOD only. Serves cached video directly; if not cached, starts the download and returns a relay-equivalent response                                                 | yt-dlp, ffmpeg, disk space                              |
+| Variable               | Values                       | Default    | Meaning                                                                              |
+| ---------------------- | ---------------------------- | ---------- | ------------------------------------------------------------------------------------ |
+| `VOD_DELIVERY`         | `redirect`, `relay`, `proxy` | `redirect` | Mechanism for VOD                                                                    |
+| `LIVE_DELIVERY`        | `redirect`, `relay`, `proxy` | `redirect` | Mechanism for live streams                                                           |
+| `DELIVERY_FALLBACK`    | `none`, `youtube`            | `none`     | What to do when the chosen delivery fails: respond `502`, or `302` to YouTube        |
+| `VOD_BACKGROUND_CACHE` | `true`, `false`              | `false`    | With `VOD_DELIVERY=relay` only: serve a cached file, else download in the background |
 
-`hybrid` cannot be set for Live. If either mode is `relay-redirect`, set the other to `redirect` or `relay-redirect`. This combination is restricted because a resolver failure happens before the VOD / Live determination.
+Any combination is accepted.
+
+| Mechanism  | Behavior                                                                                                                                                                  | Requirements                                            |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `redirect` | Returns an HTTP `302` to the YouTube watch URL. When both kinds are `redirect`, the video is not resolved at all                                                          | None                                                    |
+| `relay`    | `302` to a URL that serves the HLS resolved by server-side yt-dlp. For VOD with a separate audio rendition, the requested segment is muxed with ffmpeg on delivery        | yt-dlp. For VOD muxing, ffmpeg and temporary disk space |
+| `proxy`    | VOD is downloaded and served from the disk cache. The first request for an uncached video blocks until the download finishes. Live HLS is republished locally with ffmpeg | yt-dlp, ffmpeg, disk space                              |
+
+`DELIVERY_FALLBACK` applies to every failure, whatever the video kind: yt-dlp cannot resolve the video, no usable HLS manifest exists, relay setup fails (including the VOD muxing session), and a VOD `proxy` download fails. With `youtube` the response is a `302` to the YouTube watch URL, with `none` it is a `502`.
+
+When `LIVE_DELIVERY=proxy` cannot start the republish, the server first falls back to `relay`: a `302` to the resolved manifest, which exposes the googlevideo URL. That step happens even with `DELIVERY_FALLBACK=none`. Only when no manifest is available does `DELIVERY_FALLBACK` apply.
+
+If ffmpeg of a live `proxy` stream exits while viewers are still fetching it (for example because the upstream URL expired), it is restarted into the same output directory with a freshly resolved URL. At most 3 restarts happen within any 10 minutes per stream. After that, or when the stream is no longer live, the relay is removed and the next request starts a new one.
+
+The old `MEDIA_DELIVERY_MODE` and `LIVE_DELIVERY_MODE` variables were removed and there is no alias. The server refuses to start while either is set. Replace them as follows:
+
+| Old setting                  | New settings                                                                      |
+| ---------------------------- | --------------------------------------------------------------------------------- |
+| `redirect`, `relay`, `proxy` | `VOD_DELIVERY` / `LIVE_DELIVERY` with the same value                              |
+| `relay-redirect`             | The `relay` value and `DELIVERY_FALLBACK=youtube`                                 |
+| VOD `hybrid`                 | `VOD_DELIVERY=relay`, `VOD_BACKGROUND_CACHE=true` and `DELIVERY_FALLBACK=youtube` |
 
 For VOD relay with a separate audio rendition, requesting a segment also starts producing the following segments in the background. `VOD_PREFETCH_WINDOW` (0-32, default 4) sets how many segments ahead are produced; 0 disables prefetch. `VOD_PREFETCH_CONCURRENCY` (1-8, default 3) caps how many of those run at once per video. The segment the player actually requested never waits for a prefetch slot, and a seek drops prefetches that have not started. Producing one 1080p segment (fetching video and audio, then muxing) can take longer than the segment's playback time, so a window of about 4 segments (about 20 seconds of playback) keeps production ahead of the player. Each production buffers about 6-7 MB, so a concurrency of 3 keeps peak memory low on a small host. Raise the concurrency only if production still lags and the host has spare memory and bandwidth.
 
-`proxy` and `hybrid` serve a completed VOD cache before re-resolving the video information. Even after the TTL expires the stale file is served while it is refreshed in the background, and a failed refresh keeps the stale file. If a single video exceeds `MEDIA_CACHE_MAX_BYTES`, the download is treated as failed and the existing file is not replaced. During a download, the size limit passed to yt-dlp and monitoring of the temporary file stop an overrun. The temporary file may exceed the limit between monitoring intervals.
+VOD `proxy` and the background cache serve a completed VOD cache before re-resolving the video information. Even after the TTL expires the stale file is served while it is refreshed in the background, and a failed refresh keeps the stale file. If a single video exceeds `MEDIA_CACHE_MAX_BYTES`, the download is treated as failed and the existing file is not replaced. During a download, the size limit passed to yt-dlp and monitoring of the temporary file stop an overrun. The temporary file may exceed the limit between monitoring intervals.
 
-`proxy` and `hybrid` download video data to the server and serve it again. Before operating them, check the rights to the content, the applicable terms of use, and the disk capacity and network bandwidth required.
+VOD `proxy` and the background cache download video data to the server and serve it again. Cached files are limited to H.264 (AVC1) video with AAC (m4a) audio, because VRChat's player cannot decode VP9: a video without an AVC1 stream fails to download, and a downloaded file that is not H.264 (checked with `ffprobe`) is discarded. Cache entries written by earlier versions are not served and are replaced on the next download. Before operating them, check the rights to the content, the applicable terms of use, and the disk capacity and network bandwidth required.
 
 ## Reverse proxy
 
@@ -138,7 +157,7 @@ docker run -d \
   --name vrchat-ytplaylist-relay \
   -p 8787:8787 \
   -v vrchat-ytplaylist-relay-data:/app/data \
-  -e MEDIA_DELIVERY_MODE=proxy \
+  -e VOD_DELIVERY=proxy \
   -e ADMIN_TOKEN='<secret>' \
   vrchat-ytplaylist-relay
 ```

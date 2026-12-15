@@ -6,15 +6,22 @@ import { KeyedMutex } from './lock'
 import { logger } from './logger'
 import { downloadVideo, YtdlpError } from './ytdlp'
 
-/** Serializes cache downloads per videoId (prevents concurrent requests for the same video from downloading twice in "proxy" mode). */
+/** Serializes cache downloads per videoId (prevents concurrent requests for the same video from downloading twice in VOD "proxy" delivery). */
 const downloadMutex = new KeyedMutex()
 
 /** Limits temporary downloads into the same cache directory to one at a time. */
 const cacheFillMutex = new KeyedMutex()
 
+/**
+ * Bumped when cached files from earlier versions must not be served. Earlier entries may be VP9,
+ * which VRChat's player cannot decode.
+ */
+const CACHE_FORMAT_VERSION = 2
+
 /** Metadata of a cache entry persisted to disk per videoId. */
 interface CacheEntryMeta {
   videoId: string
+  formatVersion: number
   sizeBytes: number
   /** When the video file was last downloaded (refreshed). Used for the TTL check. */
   downloadedAt: number
@@ -45,7 +52,8 @@ function loadMeta(cacheDir: string, videoId: string): CacheEntryMeta | null {
   const file = cacheMetaPath(cacheDir, videoId)
   if (!fs.existsSync(file)) return null
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8')) as CacheEntryMeta
+    const meta = JSON.parse(fs.readFileSync(file, 'utf8')) as CacheEntryMeta
+    return meta.formatVersion === CACHE_FORMAT_VERSION ? meta : null
   } catch {
     // Treat corrupt metadata as a cache miss and recover by re-downloading.
     return null
@@ -83,7 +91,7 @@ function listAllMeta(cacheDir: string): CacheEntryMeta[] {
  * Returns an empty array if the total does not exceed it.
  */
 export function selectEvictions(
-  entries: CacheEntryMeta[],
+  entries: Pick<CacheEntryMeta, 'videoId' | 'sizeBytes' | 'lastAccessedAt'>[],
   maxBytes: number
 ): string[] {
   const totalBytes = entries.reduce((sum, entry) => sum + entry.sizeBytes, 0)
@@ -152,8 +160,7 @@ function isFresh(
 
 /**
  * Returns the absolute path of the cached video file for a videoId only if it is fresh
- * (within the TTL, `mediaCacheTtlMs`), without starting a download. Returns `null` otherwise
- * (used to decide whether the "hybrid" delivery mode should fall back to redirect).
+ * (within the TTL, `mediaCacheTtlMs`), without starting a download. Returns `null` otherwise.
  */
 export function peekFreshCache(
   config: AppConfig,
@@ -230,6 +237,7 @@ async function downloadAndCache(
             const downloadedAt = Date.now()
             const newMeta: CacheEntryMeta = {
               videoId,
+              formatVersion: CACHE_FORMAT_VERSION,
               sizeBytes: stat.size,
               downloadedAt,
               lastAccessedAt: downloadedAt,
@@ -279,7 +287,7 @@ export async function getOrDownload(
 
 /**
  * Starts downloading a videoId but returns immediately without waiting for completion (used by the
- * "hybrid" delivery mode to return the redirect fallback first while fetching the latest version in the background).
+ * background-cache delivery (`VOD_BACKGROUND_CACHE`) to answer with the relay response while fetching in the background).
  * The caller has already confirmed via {@link peekFreshCache} that there is no fresh cache, so this calls
  * {@link downloadAndCache} directly instead of re-checking (to avoid synchronous fs access before the 302).
  * Failures are only logged, not reported to the caller (it has already responded).

@@ -12,7 +12,7 @@ const POSITION_PATTERN = /^(\d+)\.mp4$/
  * If the Position Pool state has no entry for the position (e.g. first request), a yt-dlp Refresh is
  * attempted automatically, as in the Manifest Endpoint, before resolving again (`resolveVideoIdForPosition`).
  *
- * Delivery mode selection (Live/VOD detection, switching among `redirect`/`relay`/`proxy`/`hybrid`) is
+ * Delivery mode selection (Live/VOD detection, switching among `redirect`/`relay`/`proxy`) is
  * factored out as shared logic in `resolveAndServe` (`../media-delivery`).
  * The only difference from the direct-videoId endpoint (`../routes/video`) is how the Redirect URL
  * is built (`buildRedirectPath`), which points to the route serving republished files in Live "proxy" mode.

@@ -12,7 +12,7 @@ const VIDEO_ID_PARAM_PATTERN = /^([\w-]{11})(?:\.mp4)?$/
  *
  * Plays by videoId directly, without going through a Playlist/position. Accepts the id with or without
  * the `.mp4` extension. Delivery mode selection shares `resolveAndServe` (../media-delivery), following the same
- * redirect/relay/proxy/hybrid logic as the existing Media Endpoint (../routes/media).
+ * redirect/relay/proxy logic as the existing Media Endpoint (../routes/media).
  */
 export function videoRouter(config: AppConfig): Router {
   const router = Router()

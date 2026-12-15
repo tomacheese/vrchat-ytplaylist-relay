@@ -6,6 +6,7 @@ import path from 'node:path'
 import { afterEach, test, vi } from 'vitest'
 import type { AppConfig } from '../src/config'
 import { logger } from '../src/logger'
+import { probeVideoCodec } from '../src/video-probe'
 import {
   getFreshOrStale,
   getOrDownload,
@@ -15,6 +16,10 @@ import {
   selectEvictions,
   triggerBackgroundDownload,
 } from '../src/media-cache'
+
+vi.mock('../src/video-probe', () => ({
+  probeVideoCodec: vi.fn(() => Promise.resolve('h264')),
+}))
 
 function entry(videoId: string, sizeBytes: number, lastAccessedAt: number) {
   return { videoId, sizeBytes, downloadedAt: lastAccessedAt, lastAccessedAt }
@@ -70,8 +75,10 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     ytdlpCookiesFile: null,
     manifestCacheTtlMs: 60_000,
     manifestRetryDelayMs: 30_000,
-    mediaDeliveryMode: 'hybrid',
-    liveDeliveryMode: 'redirect',
+    vodDelivery: 'relay',
+    liveDelivery: 'redirect',
+    deliveryFallback: 'youtube',
+    vodBackgroundCache: true,
     liveRelayOutDir: cacheDir ?? '',
     liveRelayIdleTtlMs: 5 * 60 * 1000,
     liveRelayMaxBytes: 10 * 1024 * 1024 * 1024,
@@ -92,7 +99,8 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 function seedCacheEntry(
   dir: string,
   videoId: string,
-  downloadedAt: number
+  downloadedAt: number,
+  formatVersion: number | null = 2
 ): void {
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, `${videoId}.mp4`), 'dummy video bytes')
@@ -100,6 +108,7 @@ function seedCacheEntry(
     path.join(dir, `${videoId}.meta.json`),
     JSON.stringify({
       videoId,
+      formatVersion: formatVersion ?? undefined,
       sizeBytes: 18,
       downloadedAt,
       lastAccessedAt: downloadedAt,
@@ -450,4 +459,56 @@ setTimeout(() => { fs.rmSync(${JSON.stringify(activePath)}, { force: true }) }, 
     getOrDownload(config, 'video-two'),
   ])
   assert.equal(fs.existsSync(overlapPath), false)
+})
+
+test('a cache entry without the current format version is a miss for every cache lookup', () => {
+  cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-cache-version-'))
+  seedCacheEntry(cacheDir, 'legacy', Date.now(), null)
+  seedCacheEntry(cacheDir, 'old', Date.now(), 1)
+  const config = makeConfig({
+    mediaCacheDir: cacheDir,
+    ytdlpPath: 'yt-dlp-does-not-exist',
+  })
+
+  for (const videoId of ['legacy', 'old']) {
+    assert.equal(peekFreshCache(config, videoId), null)
+    assert.equal(peekStaleCache(config, videoId), null)
+    assert.equal(getFreshOrStale(config, videoId), null)
+  }
+})
+
+test('a successful download writes the current format version and replaces a legacy entry', async () => {
+  cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-cache-version-'))
+  seedCacheEntry(cacheDir, 'legacy', Date.now(), null)
+  const { scriptPath } = makeFakeYtdlp(cacheDir, {
+    failMessage: '',
+    succeedAfter: 1,
+  })
+  const config = makeConfig({ mediaCacheDir: cacheDir, ytdlpPath: scriptPath })
+
+  await getOrDownload(config, 'legacy')
+
+  const meta = JSON.parse(
+    fs.readFileSync(path.join(cacheDir, 'legacy.meta.json'), 'utf8')
+  ) as { formatVersion: number }
+  assert.equal(meta.formatVersion, 2)
+  assert.equal(peekFreshCache(config, 'legacy') !== null, true)
+})
+
+test('a non-H.264 download fails and is not cached', async () => {
+  cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-cache-codec-'))
+  const { scriptPath } = makeFakeYtdlp(cacheDir, {
+    failMessage: '',
+    succeedAfter: 1,
+  })
+  vi.mocked(probeVideoCodec).mockResolvedValueOnce('vp9')
+  const config = makeConfig({ mediaCacheDir: cacheDir, ytdlpPath: scriptPath })
+
+  await assert.rejects(
+    getOrDownload(config, 'vp9video'),
+    /Downloaded video vp9video is vp9, expected h264/
+  )
+
+  assert.equal(fs.existsSync(path.join(cacheDir, 'vp9video.mp4')), false)
+  assert.equal(fs.existsSync(path.join(cacheDir, 'vp9video.meta.json')), false)
 })
