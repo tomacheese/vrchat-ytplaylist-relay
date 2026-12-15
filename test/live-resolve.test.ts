@@ -483,3 +483,27 @@ test('resolveVideoInfo does not flag hlsIsMaster when a muxed AVC1 variant is se
   )
   assert.equal(info.hlsIsMaster, false)
 })
+
+test('resolveVideoInfo uses the no-cookie result when the cookie run has no HLS format', async () => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-live-resolve-'))
+  const scriptPath = path.join(tmpDir, 'fake-ytdlp.mjs')
+  const cookiesFile = path.join(tmpDir, 'cookies.txt')
+  fs.writeFileSync(cookiesFile, '# Netscape HTTP Cookie File\nx\n')
+  fs.writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env node
+const formats = process.argv.includes('--cookies')
+  ? []
+  : [{ protocol: 'm3u8_native', manifest_url: 'https://example.com/master.m3u8', vcodec: 'vp9' }]
+process.stdout.write(JSON.stringify({ is_live: false, formats }))
+`,
+    { mode: 0o755 }
+  )
+  const info = await resolveVideoInfo('abcdefghijk', {
+    ytdlpPath: scriptPath,
+    timeoutMs: 5000,
+    cacheTtlMs: 1000,
+    cookiesFile,
+  })
+  assert.equal(info.hlsMasterManifestUrl, 'https://example.com/master.m3u8')
+})
