@@ -1,5 +1,5 @@
-import { expect, test } from 'vitest'
-import { filterAvc1Master } from '../src/hls-filter'
+import { describe, expect, test } from 'vitest'
+import { absolutizePlaylistUris, filterAvc1Master } from '../src/hls-filter'
 
 const BASE = 'https://manifest.googlevideo.com/api/master.m3u8'
 
@@ -100,4 +100,51 @@ test('accepts a variant without an audio group when its own CODECS include audio
     '',
   ].join('\n')
   expect(filterAvc1Master(m, BASE)).toContain('https://v/muxed')
+})
+
+describe('absolutizePlaylistUris', () => {
+  const base = '/pl1/1/live/'
+
+  test('prefixes VOD segment names and leaves tags untouched', () => {
+    const vod = [
+      '#EXTM3U',
+      '#EXT-X-TARGETDURATION:5',
+      '#EXTINF:5.000,',
+      'seg0.ts',
+      '#EXT-X-DISCONTINUITY',
+      '#EXTINF:2.500,',
+      'seg1.ts',
+      '#EXT-X-ENDLIST',
+      '',
+    ].join('\n')
+    expect(absolutizePlaylistUris(vod, base)).toBe(
+      vod
+        .replace('seg0.ts', '/pl1/1/live/seg0.ts')
+        .replace('seg1.ts', '/pl1/1/live/seg1.ts')
+    )
+  })
+
+  test('prefixes ffmpeg live segment names', () => {
+    const live =
+      '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:3\n#EXTINF:4.000,\nlive3.ts\n#EXTINF:4.000,\nlive4.ts\n'
+    expect(absolutizePlaylistUris(live, '/live/abcdefghijk/')).toBe(
+      '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:3\n#EXTINF:4.000,\n/live/abcdefghijk/live3.ts\n#EXTINF:4.000,\n/live/abcdefghijk/live4.ts\n'
+    )
+  })
+
+  test('preserves CRLF line endings', () => {
+    expect(
+      absolutizePlaylistUris('#EXTM3U\r\n#EXTINF:4.000,\r\nlive0.ts\r\n', base)
+    ).toBe('#EXTM3U\r\n#EXTINF:4.000,\r\n/pl1/1/live/live0.ts\r\n')
+  })
+
+  test('leaves absolute paths and URLs unchanged and is idempotent', () => {
+    const text =
+      '#EXTM3U\n/other/seg0.ts\nhttps://h.example/seg1.ts\nlive2.ts\n'
+    const once = absolutizePlaylistUris(text, base)
+    expect(once).toBe(
+      '#EXTM3U\n/other/seg0.ts\nhttps://h.example/seg1.ts\n/pl1/1/live/live2.ts\n'
+    )
+    expect(absolutizePlaylistUris(once, base)).toBe(once)
+  })
 })

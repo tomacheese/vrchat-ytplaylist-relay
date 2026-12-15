@@ -148,6 +148,8 @@ VOD `proxy` and the background cache download video data to the server and serve
 
 When using a reverse proxy such as Nginx, set `TRUST_PROXY` to the actual number of proxy hops up to the server. The default is `1`. Express uses this value to resolve the client address from `X-Forwarded-For`. Do not use a value that trusts unconditionally.
 
+Relayed HLS playlists list their segments as absolute paths (for example `/<playlistId>/<position>/live/seg0.ts`), so that players resolving segments against the original `.mp4` URL still work. Serve the relay at the origin root: a path prefix added by the proxy would break these segment URLs.
+
 ## Docker
 
 ```bash
