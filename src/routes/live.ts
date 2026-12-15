@@ -1,9 +1,15 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import { Router } from 'express'
-import type { Response } from 'express'
+import type { NextFunction, Response } from 'express'
 import { VIDEO_ID_PATTERN, isPlaylistAllowed } from '../config'
 import type { AppConfig } from '../config'
-import { liveRelayDirFor, touchLiveRelay } from '../live-relay'
+import { absolutizePlaylistUris } from '../hls-filter'
+import {
+  LIVE_PLAYLIST_FILE_NAME,
+  liveRelayDirFor,
+  touchLiveRelay,
+} from '../live-relay'
 import { logger } from '../logger'
 import { ensureVodSegment } from '../vod-relay'
 import { resolveVideoIdForPosition } from '../refresh'
@@ -23,12 +29,17 @@ const VOD_SEGMENT_PATTERN = /^seg(\d+)\.ts$/
  * Viewing clients keep re-fetching the master playlist / segments, so `touchLiveRelay()` updates
  * the videoId's `lastAccessedAt`.
  * This keeps `evictIdleLiveRelays()` from mistaking a process in use for idle.
+ * `basePath` (ending in `/`) is the URL directory the file was requested from; the playlist's
+ * segment URIs are rewritten to absolute paths under it, because AVPro's direct-open path resolves
+ * them against the pre-redirect `.mp4` URL.
  */
 function serveLiveFile(
   config: AppConfig,
   videoId: string,
   file: string,
-  res: Response
+  basePath: string,
+  res: Response,
+  next: NextFunction
 ): void {
   if (!LIVE_FILE_PATTERN.test(file)) {
     res.status(404).json({ error: 'invalid file' })
@@ -41,6 +52,23 @@ function serveLiveFile(
   // that the resolved path is under baseDir. This lets static analysis tools track the safety.
   if (!path.resolve(filePath).startsWith(path.resolve(baseDir) + path.sep)) {
     res.status(404).json({ error: 'invalid file' })
+    return
+  }
+  if (file === LIVE_PLAYLIST_FILE_NAME) {
+    fs.promises
+      .readFile(filePath, 'utf8')
+      .then((playlist) => {
+        res
+          .type('application/vnd.apple.mpegurl')
+          .send(Buffer.from(absolutizePlaylistUris(playlist, basePath)))
+      })
+      .catch((err: unknown) => {
+        next(
+          (err as NodeJS.ErrnoException).code === 'ENOENT'
+            ? Object.assign(new Error('playlist not found'), { status: 404 })
+            : err
+        )
+      })
     return
   }
   const segment = VOD_SEGMENT_PATTERN.exec(file)
@@ -77,7 +105,7 @@ function serveLiveFile(
 export function liveRouter(config: AppConfig): Router {
   const router = Router()
 
-  router.get('/:playlistId/:position/live/:file', (req, res) => {
+  router.get('/:playlistId/:position/live/:file', (req, res, next) => {
     const { playlistId, position: positionParam, file } = req.params
     if (!isPlaylistAllowed(config, playlistId)) {
       res.status(404).json({ error: 'unknown playlistId' })
@@ -104,7 +132,14 @@ export function liveRouter(config: AppConfig): Router {
           res.status(status).json({ error: resolved.error })
           return
         }
-        serveLiveFile(config, resolved.videoId, file, res)
+        serveLiveFile(
+          config,
+          resolved.videoId,
+          file,
+          `/${encodeURIComponent(playlistId)}/${String(position)}/live/`,
+          res,
+          next
+        )
       })
       .catch((err: unknown) => {
         res.status(502).json({
@@ -120,13 +155,20 @@ export function liveRouter(config: AppConfig): Router {
    * with `LIVE_DELIVERY=proxy`). It does not go through a Playlist, so it skips
    * `isPlaylistAllowed` and only validates the format with `VIDEO_ID_PATTERN`.
    */
-  router.get('/live/:videoId/:file', (req, res) => {
+  router.get('/live/:videoId/:file', (req, res, next) => {
     const { videoId, file } = req.params
     if (!VIDEO_ID_PATTERN.test(videoId)) {
       res.status(404).json({ error: 'invalid videoId' })
       return
     }
-    serveLiveFile(config, videoId, file, res)
+    serveLiveFile(
+      config,
+      videoId,
+      file,
+      `/live/${encodeURIComponent(videoId)}/`,
+      res,
+      next
+    )
   })
 
   return router

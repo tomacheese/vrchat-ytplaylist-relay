@@ -413,6 +413,61 @@ test('GET /live/:videoId/:file serves the live-relay file directly (videoId-keye
   }
 })
 
+test('GET live playlists list segments as absolute paths on the route that served them', async () => {
+  const outDir = liveRelayDirFor(config, 'liveVideo01')
+  const directDir = liveRelayDirFor(config, DIRECT_VIDEO_ID)
+  const playlist = '#EXTM3U\r\n#EXTINF:4.000,\r\nlive0.ts\r\n'
+  for (const dir of [outDir, directDir]) {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'live.m3u8'), playlist)
+    fs.writeFileSync(path.join(dir, 'live0.ts'), 'ts')
+  }
+  try {
+    const viaPlaylist = await fetch(`${baseUrl}/pl1/1/live/live.m3u8`)
+    assert.equal(viaPlaylist.status, 200)
+    assert.equal(
+      viaPlaylist.headers.get('content-type'),
+      'application/vnd.apple.mpegurl'
+    )
+    assert.equal(
+      await viaPlaylist.text(),
+      '#EXTM3U\r\n#EXTINF:4.000,\r\n/pl1/1/live/live0.ts\r\n'
+    )
+    const viaVideo = await fetch(`${baseUrl}/live/${DIRECT_VIDEO_ID}/live.m3u8`)
+    assert.equal(
+      await viaVideo.text(),
+      `#EXTM3U\r\n#EXTINF:4.000,\r\n/live/${DIRECT_VIDEO_ID}/live0.ts\r\n`
+    )
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true })
+    fs.rmSync(directDir, { recursive: true, force: true })
+  }
+})
+
+test('segment URIs resolve to the same URL whether the base is the .mp4 URL or the redirected playlist URL', async () => {
+  const outDir = liveRelayDirFor(config, 'liveVideo01')
+  fs.mkdirSync(outDir, { recursive: true })
+  fs.writeFileSync(
+    path.join(outDir, 'live.m3u8'),
+    '#EXTM3U\n#EXTINF:4.000,\nlive0.ts\n'
+  )
+  fs.writeFileSync(path.join(outDir, 'live0.ts'), 'ts')
+  try {
+    const playlistUrl = `${baseUrl}/pl1/1/live/live.m3u8`
+    const playlistRes = await fetch(playlistUrl)
+    const text = await playlistRes.text()
+    const uri = text.split('\n').find((l) => l !== '' && !l.startsWith('#'))
+    assert.ok(uri)
+    const viaMp4 = new URL(uri, `${baseUrl}/pl1/1.mp4`).href
+    assert.equal(viaMp4, new URL(uri, playlistUrl).href)
+    const segment = await fetch(viaMp4)
+    assert.equal(segment.status, 200)
+    assert.equal(await segment.text(), 'ts')
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true })
+  }
+})
+
 test('GET /video/:videoId.mp4 in relay mode redirects to the resolved HLS master manifest URL', async () => {
   const relayDataDir = fs.mkdtempSync(
     path.join(os.tmpdir(), 'yrp-route-test-video-relay-')

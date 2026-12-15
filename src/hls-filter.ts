@@ -101,3 +101,21 @@ export async function fetchAvc1Master(
   if (!res.ok) throw new Error(`HTTP ${String(res.status)} fetching HLS master`)
   return filterAvc1Master(await res.text(), url)
 }
+
+const URI_SCHEME = /^[a-z][a-z0-9+.-]*:/i
+
+/**
+ * Prefixes every relative URI line of a media playlist with `basePath` (which must end in `/`),
+ * so players that resolve segments against the pre-redirect `.mp4` URL still reach them.
+ * Tags, blank lines, line endings, absolute paths and URLs with a scheme are left untouched.
+ */
+export function absolutizePlaylistUris(
+  playlist: string,
+  basePath: string
+): string {
+  return playlist.replaceAll(/^[^\r\n]+/gm, (line) =>
+    line.startsWith('#') || line.startsWith('/') || URI_SCHEME.test(line)
+      ? line
+      : basePath + line
+  )
+}
