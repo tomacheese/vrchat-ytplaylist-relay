@@ -92,116 +92,182 @@ test('loadConfig defaults liveRelayIdleTtlMs to 5 minutes when unset', () => {
   assert.equal(config.liveRelayIdleTtlMs, 5 * 60 * 1000)
 })
 
-test('loadConfig defaults mediaDeliveryMode to "redirect" when unset', () => {
-  const config = loadConfig({
-    configPath: path.join(os.tmpdir(), 'yrp-config-test-unused.json'),
-    playlists: [],
-  })
+const unusedConfigPath = path.join(os.tmpdir(), 'yrp-config-test-unused.json')
 
-  assert.equal(config.mediaDeliveryMode, 'redirect')
+/** Runs `fn` with the given environment variables set (undefined deletes), restoring them afterwards. */
+function withEnv(
+  env: Record<string, string | undefined>,
+  fn: () => void
+): void {
+  const saved = Object.fromEntries(
+    Object.keys(env).map((key) => [key, process.env[key]])
+  )
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) Reflect.deleteProperty(process.env, key)
+    else process.env[key] = value
+  }
+  try {
+    fn()
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) Reflect.deleteProperty(process.env, key)
+      else process.env[key] = value
+    }
+  }
+}
+
+const noDeliveryEnv = {
+  VOD_DELIVERY: undefined,
+  LIVE_DELIVERY: undefined,
+  DELIVERY_FALLBACK: undefined,
+  VOD_BACKGROUND_CACHE: undefined,
+  MEDIA_DELIVERY_MODE: undefined,
+  LIVE_DELIVERY_MODE: undefined,
+}
+
+test('loadConfig defaults the delivery settings', () => {
+  withEnv(noDeliveryEnv, () => {
+    const config = loadConfig({ configPath: unusedConfigPath, playlists: [] })
+
+    assert.equal(config.vodDelivery, 'redirect')
+    assert.equal(config.liveDelivery, 'redirect')
+    assert.equal(config.deliveryFallback, 'none')
+    assert.equal(config.vodBackgroundCache, false)
+  })
 })
 
-test('loadConfig accepts "relay" as a valid mediaDeliveryMode', () => {
-  const config = loadConfig({
-    configPath: path.join(os.tmpdir(), 'yrp-config-test-unused.json'),
-    playlists: [],
-    mediaDeliveryMode: 'relay',
-  })
+test('loadConfig reads the delivery settings from the environment', () => {
+  withEnv(
+    {
+      ...noDeliveryEnv,
+      VOD_DELIVERY: ' relay ',
+      LIVE_DELIVERY: 'proxy',
+      DELIVERY_FALLBACK: 'youtube',
+      VOD_BACKGROUND_CACHE: 'true',
+    },
+    () => {
+      const config = loadConfig({ configPath: unusedConfigPath, playlists: [] })
 
-  assert.equal(config.mediaDeliveryMode, 'relay')
-})
-
-test('loadConfig accepts "relay-redirect" as a valid mediaDeliveryMode', () => {
-  const config = loadConfig({
-    configPath: path.join(os.tmpdir(), 'yrp-config-test-unused.json'),
-    playlists: [],
-    mediaDeliveryMode: 'relay-redirect',
-  })
-
-  assert.equal(config.mediaDeliveryMode, 'relay-redirect')
-})
-
-test('loadConfig rejects an invalid mediaDeliveryMode', () => {
-  assert.throws(() => {
-    loadConfig({
-      configPath: path.join(os.tmpdir(), 'yrp-config-test-unused.json'),
-      playlists: [],
-      mediaDeliveryMode: 'bogus' as unknown as never,
-    })
-  }, /MEDIA_DELIVERY_MODE/)
-})
-
-test('loadConfig defaults liveDeliveryMode to "redirect" when unset', () => {
-  const config = loadConfig({
-    configPath: path.join(os.tmpdir(), 'yrp-config-test-unused.json'),
-    playlists: [],
-  })
-
-  assert.equal(config.liveDeliveryMode, 'redirect')
-})
-
-test('loadConfig accepts "relay" and "proxy" as valid liveDeliveryMode values', () => {
-  const relayConfig = loadConfig({
-    configPath: path.join(os.tmpdir(), 'yrp-config-test-unused.json'),
-    playlists: [],
-    liveDeliveryMode: 'relay',
-  })
-  assert.equal(relayConfig.liveDeliveryMode, 'relay')
-
-  const proxyConfig = loadConfig({
-    configPath: path.join(os.tmpdir(), 'yrp-config-test-unused.json'),
-    playlists: [],
-    liveDeliveryMode: 'proxy',
-  })
-  assert.equal(proxyConfig.liveDeliveryMode, 'proxy')
-})
-
-test('loadConfig accepts "relay-redirect" as a valid liveDeliveryMode', () => {
-  const config = loadConfig({
-    configPath: path.join(os.tmpdir(), 'yrp-config-test-unused.json'),
-    playlists: [],
-    liveDeliveryMode: 'relay-redirect',
-  })
-
-  assert.equal(config.liveDeliveryMode, 'relay-redirect')
-})
-
-test('loadConfig rejects relay-redirect combined with a non-redirect mode', () => {
-  assert.throws(
-    () =>
-      loadConfig({
-        configPath: path.join(os.tmpdir(), 'yrp-config-test-unused.json'),
-        playlists: [],
-        mediaDeliveryMode: 'proxy',
-        liveDeliveryMode: 'relay-redirect',
-      }),
-    /MEDIA_DELIVERY_MODE and LIVE_DELIVERY_MODE/
+      assert.equal(config.vodDelivery, 'relay')
+      assert.equal(config.liveDelivery, 'proxy')
+      assert.equal(config.deliveryFallback, 'youtube')
+      assert.equal(config.vodBackgroundCache, true)
+    }
   )
 })
 
-test('loadConfig rejects "hybrid" as a liveDeliveryMode', () => {
-  assert.throws(() => {
-    loadConfig({
-      configPath: path.join(os.tmpdir(), 'yrp-config-test-unused.json'),
+test('loadConfig lets overrides win over the environment', () => {
+  withEnv({ ...noDeliveryEnv, VOD_DELIVERY: 'proxy' }, () => {
+    const config = loadConfig({
+      configPath: unusedConfigPath,
       playlists: [],
-      liveDeliveryMode: 'hybrid' as unknown as never,
+      vodDelivery: 'relay',
     })
-  }, /LIVE_DELIVERY_MODE/)
+
+    assert.equal(config.vodDelivery, 'relay')
+  })
 })
 
-test('loadConfig treats an empty-string liveDeliveryMode override as unset (defaults to "redirect")', () => {
-  const originalEnv = process.env.LIVE_DELIVERY_MODE
-  process.env.LIVE_DELIVERY_MODE = ''
-  try {
-    const config = loadConfig({
-      configPath: path.join(os.tmpdir(), 'yrp-config-test-unused.json'),
-      playlists: [],
+test('loadConfig treats empty delivery variables as unset', () => {
+  withEnv(
+    {
+      ...noDeliveryEnv,
+      VOD_DELIVERY: '',
+      LIVE_DELIVERY: '  ',
+      DELIVERY_FALLBACK: '',
+      VOD_BACKGROUND_CACHE: '',
+    },
+    () => {
+      const config = loadConfig({ configPath: unusedConfigPath, playlists: [] })
+
+      assert.equal(config.vodDelivery, 'redirect')
+      assert.equal(config.liveDelivery, 'redirect')
+      assert.equal(config.deliveryFallback, 'none')
+      assert.equal(config.vodBackgroundCache, false)
+    }
+  )
+})
+
+test('loadConfig accepts every combination of the delivery settings', () => {
+  const mechanisms = ['redirect', 'relay', 'proxy'] as const
+  withEnv(noDeliveryEnv, () => {
+    for (const vodDelivery of mechanisms) {
+      for (const liveDelivery of mechanisms) {
+        for (const deliveryFallback of ['none', 'youtube'] as const) {
+          for (const vodBackgroundCache of [false, true]) {
+            const config = loadConfig({
+              configPath: unusedConfigPath,
+              playlists: [],
+              vodDelivery,
+              liveDelivery,
+              deliveryFallback,
+              vodBackgroundCache,
+            })
+
+            assert.deepEqual(
+              [
+                config.vodDelivery,
+                config.liveDelivery,
+                config.deliveryFallback,
+                config.vodBackgroundCache,
+              ],
+              [vodDelivery, liveDelivery, deliveryFallback, vodBackgroundCache]
+            )
+          }
+        }
+      }
+    }
+  })
+})
+
+test('loadConfig rejects invalid delivery values naming the variable and the value', () => {
+  const cases: [Record<string, string>, string][] = [
+    [
+      { VOD_DELIVERY: 'hybrid' },
+      'VOD_DELIVERY must be "redirect", "relay", "proxy" (got: hybrid)',
+    ],
+    [
+      { LIVE_DELIVERY: 'relay-redirect' },
+      'LIVE_DELIVERY must be "redirect", "relay", "proxy" (got: relay-redirect)',
+    ],
+    [
+      { DELIVERY_FALLBACK: 'relay' },
+      'DELIVERY_FALLBACK must be "none", "youtube" (got: relay)',
+    ],
+    [
+      { VOD_BACKGROUND_CACHE: 'yes' },
+      'VOD_BACKGROUND_CACHE must be "true" or "false" (got: yes)',
+    ],
+  ]
+  for (const [env, message] of cases) {
+    withEnv({ ...noDeliveryEnv, ...env }, () => {
+      assert.throws(
+        () => loadConfig({ configPath: unusedConfigPath, playlists: [] }),
+        { message }
+      )
     })
-    assert.equal(config.liveDeliveryMode, 'redirect')
-  } finally {
-    if (originalEnv === undefined) delete process.env.LIVE_DELIVERY_MODE
-    else process.env.LIVE_DELIVERY_MODE = originalEnv
   }
+})
+
+test('loadConfig rejects the removed MEDIA_DELIVERY_MODE and LIVE_DELIVERY_MODE variables', () => {
+  for (const name of ['MEDIA_DELIVERY_MODE', 'LIVE_DELIVERY_MODE']) {
+    withEnv({ ...noDeliveryEnv, [name]: 'relay-redirect' }, () => {
+      assert.throws(
+        () => loadConfig({ configPath: unusedConfigPath, playlists: [] }),
+        {
+          message: `${name} was removed; use VOD_DELIVERY, LIVE_DELIVERY and DELIVERY_FALLBACK (see README)`,
+        }
+      )
+    })
+  }
+})
+
+test('loadConfig ignores empty removed variables', () => {
+  withEnv({ ...noDeliveryEnv, MEDIA_DELIVERY_MODE: '' }, () => {
+    assert.doesNotThrow(() =>
+      loadConfig({ configPath: unusedConfigPath, playlists: [] })
+    )
+  })
 })
 
 test('loadConfig defaults trustProxy to 1 when TRUST_PROXY is unset', () => {

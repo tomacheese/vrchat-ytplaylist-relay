@@ -2,7 +2,15 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, test, vi } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  test,
+  vi,
+} from 'vitest'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import { createApp } from '../src/app'
@@ -68,8 +76,10 @@ const config: AppConfig = {
   // is never launched via GET /manifest.json during tests.
   manifestCacheTtlMs: 60_000,
   manifestRetryDelayMs: 30_000,
-  mediaDeliveryMode: 'redirect',
-  liveDeliveryMode: 'redirect',
+  vodDelivery: 'redirect',
+  liveDelivery: 'redirect',
+  deliveryFallback: 'none',
+  vodBackgroundCache: false,
   liveRelayOutDir: '',
   liveRelayIdleTtlMs: 5 * 60 * 1000,
   liveRelayMaxBytes: 10 * 1024 * 1024 * 1024,
@@ -133,19 +143,24 @@ afterAll(async () => {
   fs.rmSync(dataDir, { recursive: true, force: true })
 })
 
+/** The production pair that replaced the old VOD `relay-redirect` + live `redirect`. */
+const PRODUCTION_VOD: Partial<DeliverySettings> = {
+  vodDelivery: 'relay',
+  liveDelivery: 'redirect',
+  deliveryFallback: 'youtube',
+}
+
+type DeliverySettings = Pick<
+  AppConfig,
+  'vodDelivery' | 'liveDelivery' | 'deliveryFallback' | 'vodBackgroundCache'
+>
+
 async function requestPositionWithModes(
-  mediaDeliveryMode: AppConfig['mediaDeliveryMode'],
-  liveDeliveryMode: AppConfig['liveDeliveryMode'],
+  delivery: Partial<DeliverySettings>,
   overrides: Partial<Pick<AppConfig, 'mediaCacheDir' | 'ytdlpPath'>> = {}
 ): Promise<{ status: number; location: string | null }> {
-  const previousMediaMode = config.mediaDeliveryMode
-  const previousLiveMode = config.liveDeliveryMode
-  const previousMediaCacheDir = config.mediaCacheDir
-  const previousYtdlpPath = config.ytdlpPath
-  config.mediaDeliveryMode = mediaDeliveryMode
-  config.liveDeliveryMode = liveDeliveryMode
-  config.mediaCacheDir = overrides.mediaCacheDir ?? previousMediaCacheDir
-  config.ytdlpPath = overrides.ytdlpPath ?? previousYtdlpPath
+  const previous: Partial<AppConfig> = { ...config }
+  Object.assign(config, delivery, overrides)
 
   try {
     const response = await fetch(`${baseUrl}/pl1/0.mp4`, { redirect: 'manual' })
@@ -154,10 +169,7 @@ async function requestPositionWithModes(
       location: response.headers.get('location'),
     }
   } finally {
-    config.mediaDeliveryMode = previousMediaMode
-    config.liveDeliveryMode = previousLiveMode
-    config.mediaCacheDir = previousMediaCacheDir
-    config.ytdlpPath = previousYtdlpPath
+    Object.assign(config, previous)
   }
 }
 
@@ -408,8 +420,8 @@ test('GET /video/:videoId.mp4 in relay mode redirects to the resolved HLS master
   const relayConfig: AppConfig = {
     ...config,
     dataDir: relayDataDir,
-    mediaDeliveryMode: 'relay',
-    liveDeliveryMode: 'relay',
+    vodDelivery: 'relay',
+    liveDelivery: 'relay',
   }
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: false,
@@ -490,8 +502,8 @@ test('GET /video/:videoId.mp4 in relay mode remuxes a VOD master via the live re
   const relayConfig: AppConfig = {
     ...config,
     dataDir: relayDataDir,
-    mediaDeliveryMode: 'relay',
-    liveDeliveryMode: 'relay',
+    vodDelivery: 'relay',
+    liveDelivery: 'relay',
   }
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: false,
@@ -552,6 +564,7 @@ test('GET /video/:videoId.mp4 in proxy mode serves cached bytes directly (shares
     path.join(cacheDir, `${DIRECT_VIDEO_ID}.meta.json`),
     JSON.stringify({
       videoId: DIRECT_VIDEO_ID,
+      formatVersion: 2,
       sizeBytes: 18,
       downloadedAt: Date.now(),
       lastAccessedAt: Date.now(),
@@ -561,7 +574,7 @@ test('GET /video/:videoId.mp4 in proxy mode serves cached bytes directly (shares
     ...config,
     dataDir: proxyDataDir,
     mediaCacheDir: cacheDir,
-    mediaDeliveryMode: 'proxy',
+    vodDelivery: 'proxy',
   }
 
   const app = createApp(proxyConfig)
@@ -600,8 +613,8 @@ test('GET /video/:videoId.mp4 with a live video in proxy mode redirects to GET /
   const liveProxyConfig: AppConfig = {
     ...config,
     dataDir: liveProxyDataDir,
-    mediaDeliveryMode: 'redirect',
-    liveDeliveryMode: 'proxy',
+    vodDelivery: 'redirect',
+    liveDelivery: 'proxy',
   }
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: true,
@@ -652,8 +665,8 @@ test('GET /:playlistId/:position.mp4 in relay mode redirects to the resolved HLS
   const relayConfig: AppConfig = {
     ...config,
     dataDir: relayDataDir,
-    mediaDeliveryMode: 'relay',
-    liveDeliveryMode: 'relay',
+    vodDelivery: 'relay',
+    liveDelivery: 'relay',
   }
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: false,
@@ -708,8 +721,8 @@ test('GET /:playlistId/:position.mp4 in relay mode returns 502 when the HLS mani
   const relayConfig: AppConfig = {
     ...config,
     dataDir: relayDataDir,
-    mediaDeliveryMode: 'relay',
-    liveDeliveryMode: 'relay',
+    vodDelivery: 'relay',
+    liveDelivery: 'relay',
   }
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: false,
@@ -751,25 +764,29 @@ test('GET /:playlistId/:position.mp4 in relay mode returns 502 when the HLS mani
   }
 })
 
-test('relay-redirect falls back to YouTube when video resolution rejects', async () => {
+test('VOD relay with the YouTube fallback redirects to YouTube when video resolution rejects', async () => {
   vi.mocked(resolveVideoInfo).mockRejectedValue(new Error('video unavailable'))
 
-  const response = await requestPositionWithModes('relay-redirect', 'redirect')
+  const response = await requestPositionWithModes(PRODUCTION_VOD)
 
   assert.equal(response.status, 302)
   assert.equal(response.location, 'https://www.youtube.com/watch?v=v1')
 })
 
-test('live relay-redirect falls back to YouTube when video resolution rejects', async () => {
+test('live relay with the YouTube fallback redirects to YouTube when video resolution rejects', async () => {
   vi.mocked(resolveVideoInfo).mockRejectedValue(new Error('video unavailable'))
 
-  const response = await requestPositionWithModes('redirect', 'relay-redirect')
+  const response = await requestPositionWithModes({
+    vodDelivery: 'redirect',
+    liveDelivery: 'relay',
+    deliveryFallback: 'youtube',
+  })
 
   assert.equal(response.status, 302)
   assert.equal(response.location, 'https://www.youtube.com/watch?v=v1')
 })
 
-test('relay-redirect falls back to YouTube when the HLS manifest is missing', async () => {
+test('VOD relay with the YouTube fallback redirects to YouTube when the HLS manifest is missing', async () => {
   const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: false,
@@ -778,10 +795,7 @@ test('relay-redirect falls back to YouTube when the HLS manifest is missing', as
   })
 
   try {
-    const response = await requestPositionWithModes(
-      'relay-redirect',
-      'redirect'
-    )
+    const response = await requestPositionWithModes(PRODUCTION_VOD)
 
     assert.equal(response.status, 302)
     assert.equal(response.location, 'https://www.youtube.com/watch?v=v1')
@@ -790,26 +804,25 @@ test('relay-redirect falls back to YouTube when the HLS manifest is missing', as
       .find((entry) => entry.event === 'media.delivery.fallback')
     assert.ok(record)
     assert.equal(record.video_id, 'v1')
-    assert.equal(record.fallback, 'configured_redirect')
+    assert.equal(record.fallback, 'youtube')
     assert.ok(record.request_id)
   } finally {
     output.mockRestore()
   }
 })
 
-test('relay-redirect preserves the relay URL when resolution succeeds', async () => {
+test('VOD relay with the YouTube fallback preserves the relay URL when resolution succeeds', async () => {
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: false,
     hlsMasterManifestUrl: 'https://manifest.googlevideo.com/v1/master.m3u8',
     hlsIsMaster: false,
   })
 
-  const cacheDir = path.join(dataDir, 'relay-redirect-cache')
-  const response = await requestPositionWithModes(
-    'relay-redirect',
-    'redirect',
-    { mediaCacheDir: cacheDir, ytdlpPath: 'yt-dlp-does-not-exist' }
-  )
+  const cacheDir = path.join(dataDir, 'youtube-fallback-cache')
+  const response = await requestPositionWithModes(PRODUCTION_VOD, {
+    mediaCacheDir: cacheDir,
+    ytdlpPath: 'yt-dlp-does-not-exist',
+  })
   await new Promise((resolve) => setTimeout(resolve, 50))
 
   assert.equal(response.status, 302)
@@ -820,7 +833,7 @@ test('relay-redirect preserves the relay URL when resolution succeeds', async ()
   assert.equal(fs.existsSync(cacheDir), false)
 })
 
-test('relay-redirect falls back to YouTube when VOD relay preparation fails', async () => {
+test('VOD relay with the YouTube fallback redirects to YouTube when VOD relay preparation fails', async () => {
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: false,
     hlsMasterManifestUrl: 'https://manifest.googlevideo.com/v1/master.m3u8',
@@ -828,34 +841,40 @@ test('relay-redirect falls back to YouTube when VOD relay preparation fails', as
   })
   vi.mocked(ensureLiveRelay).mockResolvedValue({ error: 'relay unavailable' })
 
-  const response = await requestPositionWithModes('relay-redirect', 'redirect')
+  const response = await requestPositionWithModes(PRODUCTION_VOD)
 
   assert.equal(response.status, 302)
   assert.equal(response.location, 'https://www.youtube.com/watch?v=v1')
 })
 
-test('live relay-redirect falls back to YouTube when the HLS manifest is missing', async () => {
+test('live relay with the YouTube fallback redirects to YouTube when the HLS manifest is missing', async () => {
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: true,
     hlsMasterManifestUrl: null,
     hlsIsMaster: false,
   })
 
-  const response = await requestPositionWithModes('redirect', 'relay-redirect')
+  const response = await requestPositionWithModes({
+    vodDelivery: 'redirect',
+    liveDelivery: 'relay',
+    deliveryFallback: 'youtube',
+  })
 
   assert.equal(response.status, 302)
   assert.equal(response.location, 'https://www.youtube.com/watch?v=v1')
 })
 
-test('GET /:playlistId/:position.mp4 in hybrid mode falls back to a relay redirect (not youtube.com) when the manifest resolves', async () => {
-  const hybridRelayDataDir = fs.mkdtempSync(
-    path.join(os.tmpdir(), 'yrp-route-test-hybrid-relay-')
+test('GET /:playlistId/:position.mp4 with relay and the background cache falls back to a relay redirect (not youtube.com) when the manifest resolves', async () => {
+  const cacheRelayDataDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'yrp-route-test-bgcache-relay-')
   )
-  const hybridConfig: AppConfig = {
+  const cacheConfig: AppConfig = {
     ...config,
-    dataDir: hybridRelayDataDir,
-    mediaCacheDir: path.join(hybridRelayDataDir, 'cache'),
-    mediaDeliveryMode: 'hybrid',
+    dataDir: cacheRelayDataDir,
+    mediaCacheDir: path.join(cacheRelayDataDir, 'cache'),
+    vodDelivery: 'relay',
+    vodBackgroundCache: true,
+    deliveryFallback: 'youtube',
     ytdlpPath: 'yt-dlp-does-not-exist',
   }
   vi.mocked(resolveVideoInfo).mockResolvedValue({
@@ -870,18 +889,18 @@ test('GET /:playlistId/:position.mp4 in hybrid mode falls back to a relay redire
     [{ id: 'v1', title: 'Track 1', duration: 100 }],
     Date.now()
   )
-  persistSlotState(hybridRelayDataDir, state)
+  persistSlotState(cacheRelayDataDir, state)
   primeManifestCacheForTests('pl1', manifest)
 
-  const app = createApp(hybridConfig)
-  let hybridServer: Server | undefined
+  const app = createApp(cacheConfig)
+  let cacheServer: Server | undefined
   try {
-    hybridServer = await new Promise<Server>((resolve) => {
+    cacheServer = await new Promise<Server>((resolve) => {
       const s = app.listen(0, '127.0.0.1', () => {
         resolve(s)
       })
     })
-    const address = hybridServer.address() as AddressInfo
+    const address = cacheServer.address() as AddressInfo
     const res = await fetch(`http://127.0.0.1:${address.port}/pl1/0.mp4`, {
       redirect: 'manual',
     })
@@ -891,8 +910,8 @@ test('GET /:playlistId/:position.mp4 in hybrid mode falls back to a relay redire
       'https://manifest.googlevideo.com/v1/master.m3u8'
     )
   } finally {
-    if (hybridServer) {
-      const s = hybridServer
+    if (cacheServer) {
+      const s = cacheServer
       await new Promise<void>((resolve, reject) => {
         s.close((err) => {
           if (err) reject(err)
@@ -900,19 +919,21 @@ test('GET /:playlistId/:position.mp4 in hybrid mode falls back to a relay redire
         })
       })
     }
-    fs.rmSync(hybridRelayDataDir, { recursive: true, force: true })
+    fs.rmSync(cacheRelayDataDir, { recursive: true, force: true })
   }
 })
 
-test('GET /:playlistId/:position.mp4 in hybrid mode falls back to youtube.com when the VOD remux throws', async () => {
-  const hybridDataDir = fs.mkdtempSync(
-    path.join(os.tmpdir(), 'yrp-route-test-hybrid-remux-throw-')
+test('GET /:playlistId/:position.mp4 with relay and the background cache falls back to youtube.com when the VOD remux throws', async () => {
+  const cacheDataDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'yrp-route-test-bgcache-remux-throw-')
   )
-  const hybridConfig: AppConfig = {
+  const cacheConfig: AppConfig = {
     ...config,
-    dataDir: hybridDataDir,
-    mediaCacheDir: path.join(hybridDataDir, 'cache'),
-    mediaDeliveryMode: 'hybrid',
+    dataDir: cacheDataDir,
+    mediaCacheDir: path.join(cacheDataDir, 'cache'),
+    vodDelivery: 'relay',
+    vodBackgroundCache: true,
+    deliveryFallback: 'youtube',
     ytdlpPath: 'yt-dlp-does-not-exist',
   }
   vi.mocked(resolveVideoInfo).mockResolvedValue({
@@ -920,7 +941,7 @@ test('GET /:playlistId/:position.mp4 in hybrid mode falls back to youtube.com wh
     hlsMasterManifestUrl: 'https://manifest.googlevideo.com/v1/master.m3u8',
     hlsIsMaster: true,
   })
-  // Even if ensureLiveRelay rejects (e.g. ENOSPC), hybrid falls back to a redirect instead of a 502.
+  // Even if ensureLiveRelay rejects (e.g. ENOSPC), the YouTube fallback applies instead of a 502.
   vi.mocked(ensureLiveRelay).mockRejectedValue(new Error('ENOSPC'))
   const { state, manifest } = buildManifest(
     null,
@@ -929,18 +950,18 @@ test('GET /:playlistId/:position.mp4 in hybrid mode falls back to youtube.com wh
     [{ id: 'v1', title: 'Track 1', duration: 100 }],
     Date.now()
   )
-  persistSlotState(hybridDataDir, state)
+  persistSlotState(cacheDataDir, state)
   primeManifestCacheForTests('pl1', manifest)
 
-  const app = createApp(hybridConfig)
-  let hybridServer: Server | undefined
+  const app = createApp(cacheConfig)
+  let cacheServer: Server | undefined
   try {
-    hybridServer = await new Promise<Server>((resolve) => {
+    cacheServer = await new Promise<Server>((resolve) => {
       const s = app.listen(0, '127.0.0.1', () => {
         resolve(s)
       })
     })
-    const address = hybridServer.address() as AddressInfo
+    const address = cacheServer.address() as AddressInfo
     const res = await fetch(`http://127.0.0.1:${address.port}/pl1/0.mp4`, {
       redirect: 'manual',
     })
@@ -950,8 +971,8 @@ test('GET /:playlistId/:position.mp4 in hybrid mode falls back to youtube.com wh
       'https://www.youtube.com/watch?v=v1'
     )
   } finally {
-    if (hybridServer) {
-      const s = hybridServer
+    if (cacheServer) {
+      const s = cacheServer
       await new Promise<void>((resolve, reject) => {
         s.close((err) => {
           if (err) reject(err)
@@ -959,7 +980,7 @@ test('GET /:playlistId/:position.mp4 in hybrid mode falls back to youtube.com wh
         })
       })
     }
-    fs.rmSync(hybridDataDir, { recursive: true, force: true })
+    fs.rmSync(cacheDataDir, { recursive: true, force: true })
   }
 })
 
@@ -970,8 +991,8 @@ test('GET /:playlistId/:position.mp4 with a live video in proxy mode redirects t
   const liveProxyConfig: AppConfig = {
     ...config,
     dataDir: liveProxyDataDir,
-    mediaDeliveryMode: 'redirect',
-    liveDeliveryMode: 'proxy',
+    vodDelivery: 'redirect',
+    liveDelivery: 'proxy',
   }
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: true,
@@ -1028,8 +1049,8 @@ test('GET /:playlistId/:position.mp4 resolves live metadata on a cache miss when
     ...config,
     dataDir: proxySameModeDataDir,
     mediaCacheDir: path.join(proxySameModeDataDir, 'cache'),
-    mediaDeliveryMode: 'proxy',
-    liveDeliveryMode: 'proxy',
+    vodDelivery: 'proxy',
+    liveDelivery: 'proxy',
   }
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: true,
@@ -1081,7 +1102,7 @@ test('GET /:playlistId/:position.mp4 resolves live metadata on a cache miss when
   }
 })
 
-test('GET /:playlistId/:position.mp4 with a live video hits the "redirect" branch of the effectiveMode switch when liveDeliveryMode differs from mediaDeliveryMode', async () => {
+test('GET /:playlistId/:position.mp4 with a live video hits the "redirect" branch of the mechanism switch when liveDelivery differs from vodDelivery', async () => {
   const liveRedirectDataDir = fs.mkdtempSync(
     path.join(os.tmpdir(), 'yrp-route-test-live-redirect-')
   )
@@ -1089,10 +1110,10 @@ test('GET /:playlistId/:position.mp4 with a live video hits the "redirect" branc
     ...config,
     dataDir: liveRedirectDataDir,
     mediaCacheDir: path.join(liveRedirectDataDir, 'cache'),
-    // mediaDeliveryMode !== liveDeliveryMode, so skipLiveCheck does not apply
-    // (this goes through the "redirect" case of the effectiveMode switch itself).
-    mediaDeliveryMode: 'proxy',
-    liveDeliveryMode: 'redirect',
+    // vodDelivery !== liveDelivery, so the resolve is needed to learn the kind
+    // (this goes through the "redirect" case of the mechanism switch itself).
+    vodDelivery: 'proxy',
+    liveDelivery: 'redirect',
   }
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: true,
@@ -1140,7 +1161,7 @@ test('GET /:playlistId/:position.mp4 with a live video hits the "redirect" branc
   }
 })
 
-test('GET /:playlistId/:position.mp4 with a live video hits the "relay" branch of the effectiveMode switch when liveDeliveryMode differs from mediaDeliveryMode', async () => {
+test('GET /:playlistId/:position.mp4 with a live video hits the "relay" branch of the mechanism switch when liveDelivery differs from vodDelivery', async () => {
   const liveRelayModeDataDir = fs.mkdtempSync(
     path.join(os.tmpdir(), 'yrp-route-test-live-relay-mode-')
   )
@@ -1148,10 +1169,10 @@ test('GET /:playlistId/:position.mp4 with a live video hits the "relay" branch o
     ...config,
     dataDir: liveRelayModeDataDir,
     mediaCacheDir: path.join(liveRelayModeDataDir, 'cache'),
-    // mediaDeliveryMode !== liveDeliveryMode, so skipLiveCheck does not apply
-    // (this goes through the "relay" case of the effectiveMode switch itself).
-    mediaDeliveryMode: 'proxy',
-    liveDeliveryMode: 'relay',
+    // vodDelivery !== liveDelivery, so the resolve is needed to learn the kind
+    // (this goes through the "relay" case of the mechanism switch itself).
+    vodDelivery: 'proxy',
+    liveDelivery: 'relay',
   }
   vi.mocked(resolveVideoInfo).mockResolvedValue({
     isLive: true,
@@ -1209,7 +1230,7 @@ test.skipIf(process.env.RUN_INTEGRATION !== '1')(
       ...config,
       dataDir: proxyDataDir,
       mediaCacheDir: path.join(proxyDataDir, 'cache'),
-      mediaDeliveryMode: 'proxy',
+      vodDelivery: 'proxy',
       mediaDownloadTimeoutMs: 600_000,
     }
     // "v1" is a dummy videoId from buildManifest used in tests, so overwrite it with a real video ID.
@@ -1252,15 +1273,17 @@ test.skipIf(process.env.RUN_INTEGRATION !== '1')(
   }
 )
 
-test('GET /:playlistId/:position.mp4 in hybrid mode falls back to a YouTube redirect when uncached', async () => {
-  const hybridDataDir = fs.mkdtempSync(
-    path.join(os.tmpdir(), 'yrp-route-test-hybrid-')
+test('GET /:playlistId/:position.mp4 with relay and the background cache falls back to a YouTube redirect when uncached', async () => {
+  const cacheDataDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'yrp-route-test-bgcache-')
   )
-  const hybridConfig: AppConfig = {
+  const cacheConfig: AppConfig = {
     ...config,
-    dataDir: hybridDataDir,
-    mediaCacheDir: path.join(hybridDataDir, 'cache'),
-    mediaDeliveryMode: 'hybrid',
+    dataDir: cacheDataDir,
+    mediaCacheDir: path.join(cacheDataDir, 'cache'),
+    vodDelivery: 'relay',
+    vodBackgroundCache: true,
+    deliveryFallback: 'youtube',
     // Make the background download fail so it ends immediately (the goal is to verify the redirect fallback itself).
     ytdlpPath: 'yt-dlp-does-not-exist',
   }
@@ -1271,18 +1294,18 @@ test('GET /:playlistId/:position.mp4 in hybrid mode falls back to a YouTube redi
     [{ id: 'v1', title: 'Track 1', duration: 100 }],
     Date.now()
   )
-  persistSlotState(hybridDataDir, state)
+  persistSlotState(cacheDataDir, state)
   primeManifestCacheForTests('pl1', manifest)
 
-  const app = createApp(hybridConfig)
-  let hybridServer: Server | undefined
+  const app = createApp(cacheConfig)
+  let cacheServer: Server | undefined
   try {
-    hybridServer = await new Promise<Server>((resolve) => {
+    cacheServer = await new Promise<Server>((resolve) => {
       const s = app.listen(0, '127.0.0.1', () => {
         resolve(s)
       })
     })
-    const address = hybridServer.address() as AddressInfo
+    const address = cacheServer.address() as AddressInfo
     const res = await fetch(`http://127.0.0.1:${address.port}/pl1/0.mp4`, {
       redirect: 'manual',
     })
@@ -1292,8 +1315,8 @@ test('GET /:playlistId/:position.mp4 in hybrid mode falls back to a YouTube redi
       'https://www.youtube.com/watch?v=v1'
     )
   } finally {
-    if (hybridServer) {
-      const s = hybridServer
+    if (cacheServer) {
+      const s = cacheServer
       await new Promise<void>((resolve, reject) => {
         s.close((err) => {
           if (err) reject(err)
@@ -1301,34 +1324,37 @@ test('GET /:playlistId/:position.mp4 in hybrid mode falls back to a YouTube redi
         })
       })
     }
-    fs.rmSync(hybridDataDir, { recursive: true, force: true })
+    fs.rmSync(cacheDataDir, { recursive: true, force: true })
   }
 })
 
-test('GET /:playlistId/:position.mp4 in hybrid mode serves cached bytes directly when fresh', async () => {
+test('GET /:playlistId/:position.mp4 with relay and the background cache serves cached bytes directly when fresh', async () => {
   vi.mocked(resolveVideoInfo).mockRejectedValue(
     new Error('Resolver unavailable')
   )
-  const hybridDataDir = fs.mkdtempSync(
-    path.join(os.tmpdir(), 'yrp-route-test-hybrid-cached-')
+  const cacheDataDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'yrp-route-test-bgcache-cached-')
   )
-  const cacheDir = path.join(hybridDataDir, 'cache')
+  const cacheDir = path.join(cacheDataDir, 'cache')
   fs.mkdirSync(cacheDir, { recursive: true })
   fs.writeFileSync(path.join(cacheDir, 'v1.mp4'), 'dummy video bytes')
   fs.writeFileSync(
     path.join(cacheDir, 'v1.meta.json'),
     JSON.stringify({
       videoId: 'v1',
+      formatVersion: 2,
       sizeBytes: 18,
       downloadedAt: Date.now(),
       lastAccessedAt: Date.now(),
     })
   )
-  const hybridConfig: AppConfig = {
+  const cacheConfig: AppConfig = {
     ...config,
-    dataDir: hybridDataDir,
+    dataDir: cacheDataDir,
     mediaCacheDir: cacheDir,
-    mediaDeliveryMode: 'hybrid',
+    vodDelivery: 'relay',
+    vodBackgroundCache: true,
+    deliveryFallback: 'youtube',
   }
   const { state, manifest } = buildManifest(
     null,
@@ -1337,25 +1363,25 @@ test('GET /:playlistId/:position.mp4 in hybrid mode serves cached bytes directly
     [{ id: 'v1', title: 'Track 1', duration: 100 }],
     Date.now()
   )
-  persistSlotState(hybridDataDir, state)
+  persistSlotState(cacheDataDir, state)
   primeManifestCacheForTests('pl1', manifest)
 
-  const app = createApp(hybridConfig)
-  let hybridServer: Server | undefined
+  const app = createApp(cacheConfig)
+  let cacheServer: Server | undefined
   try {
-    hybridServer = await new Promise<Server>((resolve) => {
+    cacheServer = await new Promise<Server>((resolve) => {
       const s = app.listen(0, '127.0.0.1', () => {
         resolve(s)
       })
     })
-    const address = hybridServer.address() as AddressInfo
+    const address = cacheServer.address() as AddressInfo
     const res = await fetch(`http://127.0.0.1:${address.port}/pl1/0.mp4`)
     assert.equal(res.status, 200)
     const body = await res.text()
     assert.equal(body, 'dummy video bytes')
   } finally {
-    if (hybridServer) {
-      const s = hybridServer
+    if (cacheServer) {
+      const s = cacheServer
       await new Promise<void>((resolve, reject) => {
         s.close((err) => {
           if (err) reject(err)
@@ -1363,7 +1389,7 @@ test('GET /:playlistId/:position.mp4 in hybrid mode serves cached bytes directly
         })
       })
     }
-    fs.rmSync(hybridDataDir, { recursive: true, force: true })
+    fs.rmSync(cacheDataDir, { recursive: true, force: true })
   }
 })
 
@@ -1381,6 +1407,7 @@ test('GET /:playlistId/:position.mp4 in proxy mode serves stale cached bytes dir
     path.join(cacheDir, 'v1.meta.json'),
     JSON.stringify({
       videoId: 'v1',
+      formatVersion: 2,
       sizeBytes: 18,
       // Make the entry stale, beyond config.mediaCacheTtlMs.
       downloadedAt: Date.now() - 7 * 60 * 60 * 1000,
@@ -1391,7 +1418,7 @@ test('GET /:playlistId/:position.mp4 in proxy mode serves stale cached bytes dir
     ...config,
     dataDir: proxyDataDir,
     mediaCacheDir: cacheDir,
-    mediaDeliveryMode: 'proxy',
+    vodDelivery: 'proxy',
     // Make the background re-download fail so it ends immediately (the goal is to verify stale serving itself).
     ytdlpPath: 'yt-dlp-does-not-exist',
   }
@@ -1432,30 +1459,33 @@ test('GET /:playlistId/:position.mp4 in proxy mode serves stale cached bytes dir
   }
 })
 
-test('GET /:playlistId/:position.mp4 in hybrid mode serves stale cached bytes directly instead of falling back to redirect', async () => {
+test('GET /:playlistId/:position.mp4 with relay and the background cache serves stale cached bytes directly instead of falling back to redirect', async () => {
   vi.mocked(resolveVideoInfo).mockRejectedValue(
     new Error('Resolver unavailable')
   )
-  const hybridDataDir = fs.mkdtempSync(
-    path.join(os.tmpdir(), 'yrp-route-test-hybrid-stale-')
+  const cacheDataDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'yrp-route-test-bgcache-stale-')
   )
-  const cacheDir = path.join(hybridDataDir, 'cache')
+  const cacheDir = path.join(cacheDataDir, 'cache')
   fs.mkdirSync(cacheDir, { recursive: true })
   fs.writeFileSync(path.join(cacheDir, 'v1.mp4'), 'dummy video bytes')
   fs.writeFileSync(
     path.join(cacheDir, 'v1.meta.json'),
     JSON.stringify({
       videoId: 'v1',
+      formatVersion: 2,
       sizeBytes: 18,
       downloadedAt: Date.now() - 7 * 60 * 60 * 1000,
       lastAccessedAt: Date.now() - 7 * 60 * 60 * 1000,
     })
   )
-  const hybridConfig: AppConfig = {
+  const cacheConfig: AppConfig = {
     ...config,
-    dataDir: hybridDataDir,
+    dataDir: cacheDataDir,
     mediaCacheDir: cacheDir,
-    mediaDeliveryMode: 'hybrid',
+    vodDelivery: 'relay',
+    vodBackgroundCache: true,
+    deliveryFallback: 'youtube',
     ytdlpPath: 'yt-dlp-does-not-exist',
   }
   const { state, manifest } = buildManifest(
@@ -1465,18 +1495,18 @@ test('GET /:playlistId/:position.mp4 in hybrid mode serves stale cached bytes di
     [{ id: 'v1', title: 'Track 1', duration: 100 }],
     Date.now()
   )
-  persistSlotState(hybridDataDir, state)
+  persistSlotState(cacheDataDir, state)
   primeManifestCacheForTests('pl1', manifest)
 
-  const app = createApp(hybridConfig)
-  let hybridServer: Server | undefined
+  const app = createApp(cacheConfig)
+  let cacheServer: Server | undefined
   try {
-    hybridServer = await new Promise<Server>((resolve) => {
+    cacheServer = await new Promise<Server>((resolve) => {
       const s = app.listen(0, '127.0.0.1', () => {
         resolve(s)
       })
     })
-    const address = hybridServer.address() as AddressInfo
+    const address = cacheServer.address() as AddressInfo
     const res = await fetch(`http://127.0.0.1:${address.port}/pl1/0.mp4`, {
       redirect: 'manual',
     })
@@ -1484,8 +1514,8 @@ test('GET /:playlistId/:position.mp4 in hybrid mode serves stale cached bytes di
     const body = await res.text()
     assert.equal(body, 'dummy video bytes')
   } finally {
-    if (hybridServer) {
-      const s = hybridServer
+    if (cacheServer) {
+      const s = cacheServer
       await new Promise<void>((resolve, reject) => {
         s.close((err) => {
           if (err) reject(err)
@@ -1493,7 +1523,7 @@ test('GET /:playlistId/:position.mp4 in hybrid mode serves stale cached bytes di
         })
       })
     }
-    fs.rmSync(hybridDataDir, { recursive: true, force: true })
+    fs.rmSync(cacheDataDir, { recursive: true, force: true })
   }
 })
 
@@ -1650,4 +1680,293 @@ test('POST /admin/refresh is rejected with 403 when ADMIN_TOKEN is unset (auth d
     }
     fs.rmSync(disabledDataDir, { recursive: true, force: true })
   }
+})
+
+const YOUTUBE_V1 = 'https://www.youtube.com/watch?v=v1'
+const MANIFEST_V1 = 'https://manifest.googlevideo.com/v1/master.m3u8'
+const SESSION_V1 = '/pl1/0/live/live.m3u8'
+
+interface Scenario {
+  name: string
+  setup: () => void
+}
+
+function resolves(info: {
+  isLive: boolean
+  hlsMasterManifestUrl: string | null
+  hlsIsMaster: boolean
+}): () => void {
+  return () => {
+    vi.mocked(resolveVideoInfo).mockResolvedValue(info)
+  }
+}
+
+const vodSingleVariant = resolves({
+  isLive: false,
+  hlsMasterManifestUrl: MANIFEST_V1,
+  hlsIsMaster: false,
+})
+const vodNeedsSession = resolves({
+  isLive: false,
+  hlsMasterManifestUrl: MANIFEST_V1,
+  hlsIsMaster: true,
+})
+const liveWithManifest = resolves({
+  isLive: true,
+  hlsMasterManifestUrl: MANIFEST_V1,
+  hlsIsMaster: false,
+})
+
+const sessionStarts = (): void => {
+  vi.mocked(ensureLiveRelay).mockResolvedValue({
+    outDir: '/unused',
+    playlistFileName: 'live.m3u8',
+  })
+}
+const sessionFails = (): void => {
+  vi.mocked(ensureLiveRelay).mockResolvedValue({ error: 'relay unavailable' })
+}
+const sessionThrows = (): void => {
+  vi.mocked(ensureLiveRelay).mockRejectedValue(new Error('ENOSPC'))
+}
+
+/**
+ * Expected outcomes of the old production pairs, transcribed from the old dispatch rather than
+ * derived from the new code.
+ */
+const OLD_VOD_RELAY_REDIRECT_LIVE_REDIRECT: [Scenario, string][] = [
+  [
+    {
+      name: 'resolve rejects',
+      setup: () =>
+        vi.mocked(resolveVideoInfo).mockRejectedValue(new Error('unavailable')),
+    },
+    YOUTUBE_V1,
+  ],
+  [
+    {
+      name: 'VOD without an HLS manifest',
+      setup: resolves({
+        isLive: false,
+        hlsMasterManifestUrl: null,
+        hlsIsMaster: false,
+      }),
+    },
+    YOUTUBE_V1,
+  ],
+  [
+    { name: 'VOD with a single AVC1 variant', setup: vodSingleVariant },
+    MANIFEST_V1,
+  ],
+  [
+    {
+      name: 'VOD needing a session, session starts',
+      setup: () => {
+        vodNeedsSession()
+        sessionStarts()
+      },
+    },
+    SESSION_V1,
+  ],
+  [
+    {
+      name: 'VOD needing a session, session reports an error',
+      setup: () => {
+        vodNeedsSession()
+        sessionFails()
+      },
+    },
+    YOUTUBE_V1,
+  ],
+  [
+    {
+      name: 'VOD needing a session, session start throws',
+      setup: () => {
+        vodNeedsSession()
+        sessionThrows()
+      },
+    },
+    YOUTUBE_V1,
+  ],
+  [{ name: 'live video', setup: liveWithManifest }, YOUTUBE_V1],
+]
+
+test('the production pair (VOD relay + live redirect + YouTube fallback) keeps the old relay-redirect + redirect behavior', async () => {
+  for (const [
+    scenario,
+    expectedLocation,
+  ] of OLD_VOD_RELAY_REDIRECT_LIVE_REDIRECT) {
+    vi.mocked(resolveVideoInfo).mockReset()
+    vi.mocked(ensureLiveRelay).mockReset()
+    scenario.setup()
+
+    const response = await requestPositionWithModes(PRODUCTION_VOD)
+
+    assert.deepEqual(
+      [scenario.name, response.status, response.location],
+      [scenario.name, 302, expectedLocation]
+    )
+  }
+})
+
+test('the production pair (redirect + redirect + YouTube fallback) keeps the old redirect + redirect behavior without resolving', async () => {
+  for (const scenario of [
+    vodSingleVariant,
+    liveWithManifest,
+    () =>
+      vi.mocked(resolveVideoInfo).mockRejectedValue(new Error('unavailable')),
+  ]) {
+    vi.mocked(resolveVideoInfo).mockReset()
+    scenario()
+
+    const response = await requestPositionWithModes({
+      vodDelivery: 'redirect',
+      liveDelivery: 'redirect',
+      deliveryFallback: 'youtube',
+    })
+
+    assert.deepEqual([response.status, response.location], [302, YOUTUBE_V1])
+    assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 0)
+  }
+})
+
+describe('live proxy fallback chain', () => {
+  const liveProxy = (
+    deliveryFallback: 'none' | 'youtube'
+  ): Partial<DeliverySettings> => ({
+    vodDelivery: 'relay',
+    liveDelivery: 'proxy',
+    deliveryFallback,
+  })
+
+  for (const deliveryFallback of ['none', 'youtube'] as const) {
+    test(`a relay start error redirects to the resolved manifest (DELIVERY_FALLBACK=${deliveryFallback})`, async () => {
+      liveWithManifest()
+      sessionFails()
+
+      const response = await requestPositionWithModes(
+        liveProxy(deliveryFallback)
+      )
+
+      assert.deepEqual([response.status, response.location], [302, MANIFEST_V1])
+    })
+
+    test(`a relay start rejection redirects to the resolved manifest (DELIVERY_FALLBACK=${deliveryFallback})`, async () => {
+      liveWithManifest()
+      sessionThrows()
+
+      const response = await requestPositionWithModes(
+        liveProxy(deliveryFallback)
+      )
+
+      assert.deepEqual([response.status, response.location], [302, MANIFEST_V1])
+    })
+  }
+
+  test('a live video without a manifest follows DELIVERY_FALLBACK', async () => {
+    resolves({ isLive: true, hlsMasterManifestUrl: null, hlsIsMaster: false })()
+    sessionFails()
+
+    const withYoutube = await requestPositionWithModes(liveProxy('youtube'))
+    const withNone = await requestPositionWithModes(liveProxy('none'))
+
+    assert.deepEqual(
+      [withYoutube.status, withYoutube.location],
+      [302, YOUTUBE_V1]
+    )
+    assert.equal(withNone.status, 502)
+  })
+
+  test('a resolve failure follows DELIVERY_FALLBACK', async () => {
+    vi.mocked(resolveVideoInfo).mockRejectedValue(new Error('unavailable'))
+
+    const withYoutube = await requestPositionWithModes(liveProxy('youtube'))
+    const withNone = await requestPositionWithModes(liveProxy('none'))
+
+    assert.deepEqual(
+      [withYoutube.status, withYoutube.location],
+      [302, YOUTUBE_V1]
+    )
+    assert.equal(withNone.status, 502)
+  })
+
+  test('a VOD session failure goes straight to DELIVERY_FALLBACK (no relay step)', async () => {
+    vodNeedsSession()
+    sessionFails()
+
+    const withYoutube = await requestPositionWithModes(liveProxy('youtube'))
+    const withNone = await requestPositionWithModes(liveProxy('none'))
+
+    assert.deepEqual(
+      [withYoutube.status, withYoutube.location],
+      [302, YOUTUBE_V1]
+    )
+    assert.equal(withNone.status, 502)
+  })
+})
+
+describe('VOD proxy and the background cache', () => {
+  test('a failed VOD proxy download follows DELIVERY_FALLBACK', async () => {
+    vodSingleVariant()
+    const cacheDir = path.join(dataDir, 'proxy-failure-cache')
+    const settings = { vodDelivery: 'proxy', liveDelivery: 'redirect' } as const
+    const overrides = {
+      mediaCacheDir: cacheDir,
+      ytdlpPath: 'yt-dlp-does-not-exist',
+    }
+
+    const withYoutube = await requestPositionWithModes(
+      { ...settings, deliveryFallback: 'youtube' },
+      overrides
+    )
+    const withNone = await requestPositionWithModes(
+      { ...settings, deliveryFallback: 'none' },
+      overrides
+    )
+
+    assert.deepEqual(
+      [withYoutube.status, withYoutube.location],
+      [302, YOUTUBE_V1]
+    )
+    assert.equal(withNone.status, 502)
+  })
+
+  test('relay with the background cache starts one background download and answers with the relay response', async () => {
+    vodSingleVariant()
+    const cacheDir = path.join(dataDir, 'background-cache')
+    const callsPath = path.join(dataDir, 'background-calls')
+    const scriptPath = path.join(dataDir, 'recording-ytdlp.mjs')
+    fs.writeFileSync(
+      scriptPath,
+      `#!/usr/bin/env node\nimport fs from 'node:fs'\nfs.appendFileSync(${JSON.stringify(callsPath)}, 'call\\n')\nprocess.exit(1)\n`,
+      { mode: 0o755 }
+    )
+
+    const response = await requestPositionWithModes(
+      {
+        vodDelivery: 'relay',
+        liveDelivery: 'redirect',
+        deliveryFallback: 'none',
+        vodBackgroundCache: true,
+      },
+      { mediaCacheDir: cacheDir, ytdlpPath: scriptPath }
+    )
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    assert.deepEqual([response.status, response.location], [302, MANIFEST_V1])
+    assert.equal(fs.readFileSync(callsPath, 'utf8'), 'call\n')
+  })
+
+  test('relay without the background cache never downloads', async () => {
+    vodSingleVariant()
+    const cacheDir = path.join(dataDir, 'no-background-cache')
+
+    await requestPositionWithModes(
+      { vodDelivery: 'relay', liveDelivery: 'redirect' },
+      { mediaCacheDir: cacheDir, ytdlpPath: 'yt-dlp-does-not-exist' }
+    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    assert.equal(fs.existsSync(cacheDir), false)
+  })
 })

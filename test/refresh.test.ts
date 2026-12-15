@@ -43,8 +43,10 @@ function baseConfig(
     ytdlpCookiesFile: null,
     manifestCacheTtlMs: 60_000,
     manifestRetryDelayMs: 30_000,
-    mediaDeliveryMode: 'redirect',
-    liveDeliveryMode: 'redirect',
+    vodDelivery: 'redirect',
+    liveDelivery: 'redirect',
+    deliveryFallback: 'none',
+    vodBackgroundCache: false,
     liveRelayOutDir: tempDataDir(),
     liveRelayIdleTtlMs: 5 * 60 * 1000,
     liveRelayMaxBytes: 10 * 1024 * 1024 * 1024,
@@ -224,7 +226,7 @@ if (args.includes('--flat-playlist')) {
     dataDir: dir,
     ytdlpPath: scriptPath,
     ytdlpTimeoutMs: 5000,
-    mediaDeliveryMode: 'relay',
+    vodDelivery: 'relay',
   })
 
   try {
@@ -291,7 +293,7 @@ if (args.includes('--flat-playlist')) {
   const config = baseConfig('pl-cli-refresh', {
     dataDir: dir,
     ytdlpPath: scriptPath,
-    mediaDeliveryMode: 'relay',
+    vodDelivery: 'relay',
   })
 
   try {
@@ -569,4 +571,64 @@ test('manifest retry backoff also suppresses repeated fetches without a cached m
   } finally {
     output.mockRestore()
   }
+})
+
+test('refreshPlaylist prefetches downloads for relay with the background cache and only warms resolves otherwise', async () => {
+  async function watchInvocations(
+    playlistId: string,
+    overrides: Partial<AppConfig>
+  ): Promise<string[][]> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-refresh-mode-test-'))
+    const scriptPath = path.join(dir, 'fake-ytdlp.mjs')
+    const callsPath = path.join(dir, 'calls.jsonl')
+    fs.writeFileSync(
+      scriptPath,
+      String.raw`#!/usr/bin/env node
+import fs from 'node:fs'
+const args = process.argv.slice(2)
+if (args.includes('--flat-playlist')) {
+  process.stdout.write(${JSON.stringify(JSON.stringify({ entries: [{ id: 'mode0000000', title: 'Long', duration: 3600 }] }))})
+} else {
+  fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(args) + '\n')
+  process.stdout.write(${JSON.stringify(JSON.stringify({ is_live: false, formats: [] }))})
+}
+`,
+      { mode: 0o755 }
+    )
+    try {
+      const config = baseConfig(playlistId, {
+        dataDir: dir,
+        mediaCacheDir: path.join(dir, 'cache'),
+        ytdlpPath: scriptPath,
+        ytdlpTimeoutMs: 5000,
+        ...overrides,
+      })
+      await refreshPlaylist(config, playlistId)
+      const deadline = Date.now() + 2000
+      while (!fs.existsSync(callsPath) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      return fs
+        .readFileSync(callsPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as string[])
+    } finally {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  const withCache = await watchInvocations('pl-mode-cache', {
+    vodDelivery: 'relay',
+    vodBackgroundCache: true,
+  })
+  assert.equal(withCache[0].includes('--merge-output-format'), true)
+
+  const warmOnly = await watchInvocations('pl-mode-warm', {
+    vodDelivery: 'relay',
+    deliveryFallback: 'youtube',
+  })
+  assert.equal(warmOnly[0].includes('--merge-output-format'), false)
+  assert.equal(warmOnly[0].includes('-j'), true)
 })

@@ -4,6 +4,8 @@ import 'dotenv/config'
 import { logger } from './logger'
 import type { PlaylistConfigEntry, ServerConfig } from './types'
 
+export type DeliveryMechanism = 'redirect' | 'relay' | 'proxy'
+
 export interface AppConfig {
   port: number
   configPath: string
@@ -21,29 +23,26 @@ export interface AppConfig {
   /** How long (ms) to wait after a failed manifest fetch before a public request may retry. */
   manifestRetryDelayMs: number
   /**
-   * How the Media Endpoint (`GET /:playlistId/:position.mp4`) delivers VOD videos.
-   * - "redirect": only 302-redirect to youtube.com.
-   * - "relay-redirect": try "relay"; if the relay would return 502, 302-redirect to youtube.com instead.
-   * - "proxy": the backend downloads and caches the video with yt-dlp and serves the bytes itself.
-   *   This avoids the restricted yt-dlp bundled with VRChat failing to resolve direct googlevideo.com links,
-   *   but needs ffmpeg and enough disk space. The response blocks until the download finishes,
-   *   so it may exceed the client timeout.
-   * - "hybrid": serve cached files directly like "proxy"; when not cached (or the TTL expired),
-   *   start the download in the background without blocking and immediately return the same 302 as
-   *   "relay" ("redirect" only if resolution fails). The download is expected to be done by the time
-   *   the client retries after its timeout, combining quick responses with "proxy"'s 403 avoidance.
-   * - "relay": 302-redirect to the HLS master manifest URL resolved by yt-dlp.
-   *   Stateless delivery with no ffmpeg or disk cache (also usable for Live videos).
+   * How VOD videos are delivered.
+   * - "redirect": 302 to the YouTube watch URL.
+   * - "relay": 302 to the HLS manifest resolved by yt-dlp; VOD whose audio is a separate rendition is muxed
+   *   per segment with ffmpeg and served by this server.
+   * - "proxy": download and cache the video, then serve the file. The response blocks until the first
+   *   download finishes, so it may exceed the client timeout.
    */
-  mediaDeliveryMode:
-    'redirect' | 'relay' | 'relay-redirect' | 'proxy' | 'hybrid'
+  vodDelivery: DeliveryMechanism
   /**
-   * Delivery mode of `GET /:playlistId/:position.mp4` for Live videos.
-   * Independent of `mediaDeliveryMode`, so VOD and Live can use different modes.
-   * If either side uses `relay-redirect`, the other must be `redirect` or `relay-redirect`.
-   * `hybrid` does not support Live and is rejected at startup.
+   * How live streams are delivered. "proxy" republishes the HLS locally with ffmpeg; on failure it falls back
+   * to "relay" (302 to the resolved manifest) before `deliveryFallback` applies.
    */
-  liveDeliveryMode: 'redirect' | 'relay' | 'relay-redirect' | 'proxy'
+  liveDelivery: DeliveryMechanism
+  /** What to do when the chosen delivery cannot be served: 302 to YouTube, or respond 502. */
+  deliveryFallback: 'none' | 'youtube'
+  /**
+   * With `vodDelivery === 'relay'`: serve a cached file when present, else start a background download
+   * while answering with the relay response. Ignored for the other VOD mechanisms.
+   */
+  vodBackgroundCache: boolean
   /** Directory where ffmpeg writes the republished HLS files (playlist + segments) in Live `proxy` mode. */
   liveRelayOutDir: string
   /**
@@ -68,15 +67,15 @@ export interface AppConfig {
    * counted against this limit and never waits for a slot.
    */
   vodPrefetchConcurrency: number
-  /** Maximum video height (px) downloaded in "proxy" mode; the best YouTube format at or below this is chosen. */
+  /** Maximum video height (px) downloaded in VOD "proxy" delivery; the best YouTube format at or below this is chosen. */
   mediaMaxHeight: number
-  /** Directory for downloaded video files and metadata in "proxy" mode. */
+  /** Directory for downloaded video files and metadata in VOD "proxy" delivery. */
   mediaCacheDir: string
-  /** Total cache size limit (bytes) in "proxy" mode; the excess is evicted LRU, oldest access first. */
+  /** Total cache size limit (bytes) in VOD "proxy" delivery; the excess is evicted LRU, oldest access first. */
   mediaCacheMaxBytes: number
-  /** How long (ms) a downloaded file counts as fresh in "proxy" mode; after that it is re-downloaded on next access. */
+  /** How long (ms) a downloaded file counts as fresh in VOD "proxy" delivery; after that it is re-downloaded on next access. */
   mediaCacheTtlMs: number
-  /** Per-download yt-dlp timeout (ms) in "proxy" mode; separate from the playlist listing timeout because downloads take longer. */
+  /** Per-download yt-dlp timeout (ms) in VOD "proxy" delivery; separate from the playlist listing timeout because downloads take longer. */
   mediaDownloadTimeoutMs: number
   /**
    * Number of trusted reverse-proxy hops, passed to Express's `trust proxy`.
@@ -138,43 +137,48 @@ function isOneOf<T extends string>(
   return (allowed as readonly string[]).includes(value)
 }
 
-function readMediaDeliveryMode(
-  overrides: Partial<AppConfig>
-): 'redirect' | 'relay' | 'relay-redirect' | 'proxy' | 'hybrid' {
+function readChoice<T extends string>(
+  name: string,
+  allowed: readonly T[],
+  override: T | undefined,
+  fallback: T
+): T {
   const raw =
-    overrides.mediaDeliveryMode ??
-    // An empty string (e.g. "MEDIA_DELIVERY_MODE=") also falls back to the default, hence ||.
+    override ??
+    // An empty string (e.g. "VOD_DELIVERY=") also falls back to the default, hence ||.
     // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
-    (process.env.MEDIA_DELIVERY_MODE?.trim() || 'redirect')
-  if (
-    !isOneOf(
-      ['redirect', 'relay', 'relay-redirect', 'proxy', 'hybrid'] as const,
-      raw
-    )
-  ) {
+    (process.env[name]?.trim() || fallback)
+  if (!isOneOf(allowed, raw)) {
     throw new Error(
-      `MEDIA_DELIVERY_MODE must be "redirect", "relay", "relay-redirect", "proxy" or "hybrid" (got: ${raw})`
+      `${name} must be ${allowed.map((value) => `"${value}"`).join(', ')} (got: ${raw})`
     )
   }
   return raw
 }
 
-function readLiveDeliveryMode(
-  overrides: Partial<AppConfig>
-): 'redirect' | 'relay' | 'relay-redirect' | 'proxy' {
+function readBackgroundCache(overrides: Partial<AppConfig>): boolean {
   const raw =
-    overrides.liveDeliveryMode ??
-    // An empty string (e.g. "LIVE_DELIVERY_MODE=") also falls back to the default, hence ||.
+    overrides.vodBackgroundCache ??
     // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
-    (process.env.LIVE_DELIVERY_MODE?.trim() || 'redirect')
-  if (
-    !isOneOf(['redirect', 'relay', 'relay-redirect', 'proxy'] as const, raw)
-  ) {
+    (process.env.VOD_BACKGROUND_CACHE?.trim() || 'false')
+  if (typeof raw === 'boolean') return raw
+  if (raw !== 'true' && raw !== 'false') {
     throw new Error(
-      `LIVE_DELIVERY_MODE must be "redirect", "relay", "relay-redirect" or "proxy" (got: ${raw})`
+      `VOD_BACKGROUND_CACHE must be "true" or "false" (got: ${raw})`
     )
   }
-  return raw
+  return raw === 'true'
+}
+
+/** Removed variables fail loudly instead of being ignored, so a leftover setting cannot silently change delivery. */
+function rejectRemovedVariables(): void {
+  for (const name of ['MEDIA_DELIVERY_MODE', 'LIVE_DELIVERY_MODE']) {
+    if (process.env[name]?.trim()) {
+      throw new Error(
+        `${name} was removed; use VOD_DELIVERY, LIVE_DELIVERY and DELIVERY_FALLBACK (see README)`
+      )
+    }
+  }
 }
 
 /** `,` and `;` would split the value of yt-dlp's `--extractor-args`, so they are rejected. */
@@ -230,21 +234,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     overrides.configPath ?? process.env.CONFIG_PATH ?? './config/playlists.json'
   const resolvedConfigPath = path.resolve(configPath)
   const serverConfig = readServerConfig(resolvedConfigPath)
-  const mediaDeliveryMode = readMediaDeliveryMode(overrides)
-  const liveDeliveryMode = readLiveDeliveryMode(overrides)
-
-  if (
-    (mediaDeliveryMode === 'relay-redirect' &&
-      liveDeliveryMode !== 'redirect' &&
-      liveDeliveryMode !== 'relay-redirect') ||
-    (liveDeliveryMode === 'relay-redirect' &&
-      mediaDeliveryMode !== 'redirect' &&
-      mediaDeliveryMode !== 'relay-redirect')
-  ) {
-    throw new Error(
-      'MEDIA_DELIVERY_MODE and LIVE_DELIVERY_MODE must both be "redirect" or "relay-redirect" when either uses "relay-redirect"'
-    )
-  }
+  rejectRemovedVariables()
 
   const playlists = overrides.playlists ?? serverConfig.playlists
   for (const [index, entry] of playlists.entries()) {
@@ -303,8 +293,25 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       30_000,
       0
     ),
-    mediaDeliveryMode,
-    liveDeliveryMode,
+    vodDelivery: readChoice(
+      'VOD_DELIVERY',
+      ['redirect', 'relay', 'proxy'],
+      overrides.vodDelivery,
+      'redirect'
+    ),
+    liveDelivery: readChoice(
+      'LIVE_DELIVERY',
+      ['redirect', 'relay', 'proxy'],
+      overrides.liveDelivery,
+      'redirect'
+    ),
+    deliveryFallback: readChoice(
+      'DELIVERY_FALLBACK',
+      ['none', 'youtube'],
+      overrides.deliveryFallback,
+      'none'
+    ),
+    vodBackgroundCache: readBackgroundCache(overrides),
     liveRelayOutDir: path.resolve(
       overrides.liveRelayOutDir ??
         process.env.LIVE_RELAY_OUT_DIR ??

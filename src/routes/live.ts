@@ -117,7 +117,7 @@ export function liveRouter(config: AppConfig): Router {
    * GET /live/{videoId}/{file}
    *
    * Fetches Live republished files by videoId directly (redirected to from `../routes/video`
-   * with `LIVE_DELIVERY_MODE=proxy`). It does not go through a Playlist, so it skips
+   * with `LIVE_DELIVERY=proxy`). It does not go through a Playlist, so it skips
    * `isPlaylistAllowed` and only validates the format with `VIDEO_ID_PATTERN`.
    */
   router.get('/live/:videoId/:file', (req, res) => {

@@ -211,11 +211,11 @@ function runRefresh(
           )
 
           if (
-            config.mediaDeliveryMode === 'proxy' ||
-            config.mediaDeliveryMode === 'hybrid'
+            config.vodDelivery === 'proxy' ||
+            (config.vodDelivery === 'relay' && config.vodBackgroundCache)
           ) {
             // Not awaited, to avoid blocking the response. A failure is only logged; on a cold cache
-            // the Media Endpoint (getOrDownload / hybrid redirect fallback) downloads the file again,
+            // the Media Endpoint (getOrDownload / background cache) downloads the file again,
             // so functionality is unaffected.
             // The trailing .catch() handles rejections, so no-floating-promises does not flag it.
             prefetchAll(
@@ -231,7 +231,7 @@ function runRefresh(
                 }
               )
             })
-          } else if (warmRelayVideos && config.mediaDeliveryMode === 'relay') {
+          } else if (warmRelayVideos && config.vodDelivery === 'relay') {
             scheduleRelayWarmups(config, playlistId, entries)
           }
 

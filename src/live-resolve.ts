@@ -141,8 +141,7 @@ function hasHlsFormat(formats: unknown): boolean {
 
 /**
  * Resolves videoId with yt-dlp (`-j`, `--no-playlist`) to get the live flag and the HLS master
- * manifest URL. Called from `relay` mode (VOD and live) and wherever the live flag itself is
- * needed (when `mediaDeliveryMode !== liveDeliveryMode`).
+ * manifest URL. Called wherever the live flag or the HLS manifest is needed.
  *
  * Repeated calls for one videoId within `cacheTtlMs` run yt-dlp once. If yt-dlp fails, the error
  * propagates and nothing is cached, so a transient error doesn't keep returning 502 for long.
