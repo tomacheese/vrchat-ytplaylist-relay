@@ -334,7 +334,7 @@ function emptyDirectory(directory: string): void {
 }
 
 /**
- * Runs yt-dlp with the PO Token args and, while `options.cookiesFile` is a non-empty file, `--cookies`.
+ * Runs yt-dlp with the extractor args (player client selection, PO Token provider) and, while `options.cookiesFile` is a non-empty file, `--cookies`.
  * A failed run with cookies is retried once without them, so a stale cookie file does not turn a failing run into a new failure.
  * A successful run with cookies whose stdout `isUsable` rejects is also retried once without them; the retry's result is used only if `isUsable` accepts it, otherwise the cookie run's result stands.
  */
@@ -345,15 +345,19 @@ async function runYtdlp(
   outputLimit?: OutputLimit,
   isUsable?: (stdout: string) => boolean
 ): Promise<SpawnResult> {
-  const potArgs = options.potBaseUrl
-    ? [
-        '--extractor-args',
-        `youtubepot-bgutilhttp:base_url=${options.potBaseUrl}`,
-        '--extractor-args',
-        'youtube:fetch_pot=always',
-      ]
-    : []
-  const plainArgs = [...potArgs, ...args]
+  // tv_samsung makes resolution slow enough to hit the timeout.
+  // yt-dlp keeps only the last `youtube:` value, so all youtube args share one.
+  let youtubeArgs = 'youtube:player_client=default,-tv_samsung'
+  const extractorArgs: string[] = []
+  if (options.potBaseUrl) {
+    extractorArgs.push(
+      '--extractor-args',
+      `youtubepot-bgutilhttp:base_url=${options.potBaseUrl}`
+    )
+    youtubeArgs += ';fetch_pot=always'
+  }
+  extractorArgs.push('--extractor-args', youtubeArgs)
+  const plainArgs = [...extractorArgs, ...args]
   const { cookiesFile } = options
   if (!cookiesFile || !usesCookies(cookiesFile)) {
     return spawnYtdlp(
@@ -369,7 +373,7 @@ async function runYtdlp(
   let cookieResult: SpawnResult
   try {
     cookieResult = await spawnYtdlp(
-      [...potArgs, '--cookies', cookiesFile, ...args],
+      [...extractorArgs, '--cookies', cookiesFile, ...args],
       options,
       contextLabel,
       cookieOperationId,

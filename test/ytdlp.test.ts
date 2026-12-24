@@ -305,6 +305,12 @@ setInterval(() => {}, 1000)
 )
 
 const EXTRACTOR_ARGS_FLAG = '--extractor-args'
+const YOUTUBE_ARGS = 'youtube:player_client=default,-tv_samsung'
+const YOUTUBE_POT_ARGS = `${YOUTUBE_ARGS};fetch_pot=always`
+
+function youtubeArgs(argv: string[]): string[] {
+  return argv.filter((arg) => arg.startsWith('youtube:'))
+}
 
 function argvRecorder(): { scriptPath: string; argvPath: string } {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-ytdlp-argv-'))
@@ -366,15 +372,19 @@ for (const [name, run] of operations) {
       EXTRACTOR_ARGS_FLAG,
       'youtubepot-bgutilhttp:base_url=http://bgutil-provider:4416',
       EXTRACTOR_ARGS_FLAG,
-      'youtube:fetch_pot=always',
+      YOUTUBE_POT_ARGS,
     ])
+    assert.deepEqual(youtubeArgs(readArgv(argvPath)), [YOUTUBE_POT_ARGS])
   })
 
-  test(`${name} adds no extractor args when potBaseUrl is unset or null`, async () => {
+  test(`${name} passes only the player client selection when potBaseUrl is unset or null`, async () => {
     for (const potBaseUrl of [undefined, null]) {
       const { scriptPath, argvPath } = argvRecorder()
       await run({ ytdlpPath: scriptPath, timeoutMs: 5000, potBaseUrl })
-      assert.equal(readArgv(argvPath).includes(EXTRACTOR_ARGS_FLAG), false)
+      const argv = readArgv(argvPath)
+      assert.deepEqual(argv.slice(0, 2), [EXTRACTOR_ARGS_FLAG, YOUTUBE_ARGS])
+      assert.equal(argv.filter((arg) => arg === EXTRACTOR_ARGS_FLAG).length, 1)
+      assert.deepEqual(youtubeArgs(argv), [YOUTUBE_ARGS])
     }
   })
 }
@@ -466,7 +476,8 @@ for (const [name, run] of operations) {
     const cookiesIndex = argv.indexOf(COOKIES_FLAG)
     assert.notEqual(cookiesIndex, -1)
     assert.equal(argv[cookiesIndex + 1], cookiesPath)
-    assert.ok(argv.indexOf(EXTRACTOR_ARGS_FLAG) < cookiesIndex)
+    assert.ok(argv.lastIndexOf(EXTRACTOR_ARGS_FLAG) < cookiesIndex)
+    assert.deepEqual(youtubeArgs(argv), [YOUTUBE_POT_ARGS])
   })
 
   test(`${name} adds no --cookies when the file is unset, null, missing, empty or a directory`, async () => {
@@ -504,6 +515,7 @@ for (const [name, run] of operations) {
     assert.equal(all.length, 2)
     assert.equal(all[0].includes(COOKIES_FLAG), true)
     assert.deepEqual(all[1], withoutCookies(all[0]))
+    assert.deepEqual(youtubeArgs(all[1]), [YOUTUBE_POT_ARGS])
     assert.equal(warnSpy.mock.calls.length, 1)
     assert.equal(warnSpy.mock.calls[0][0], 'ytdlp.cookies.fallback')
   })
@@ -603,6 +615,7 @@ describe('resolveVideoJson retry when the cookie run has no HLS format', () => {
     assert.equal(all.length, 2)
     assert.equal(all[0].includes(COOKIES_FLAG), true)
     assert.deepEqual(all[1], withoutCookies(all[0]))
+    assert.deepEqual(youtubeArgs(all[1]), [YOUTUBE_ARGS])
     assert.equal(warnSpy.mock.calls.length, 1)
     assert.equal(warnSpy.mock.calls[0][0], 'ytdlp.cookies.fallback')
   })

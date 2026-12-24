@@ -340,7 +340,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify({ entries: [] }))})
       '--extractor-args',
       'youtubepot-bgutilhttp:base_url=http://bgutil-provider:4416',
       '--extractor-args',
-      'youtube:fetch_pot=always',
+      'youtube:player_client=default,-tv_samsung;fetch_pot=always',
     ])
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
