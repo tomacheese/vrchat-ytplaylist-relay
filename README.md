@@ -65,6 +65,7 @@ cp config/playlists.json.example config/playlists.json
 | `GET`  | `/health`                           | Returns the last refresh state of each configured Playlist. HTTP `200` even when the status is degraded |
 | `GET`  | `/:playlistId/manifest.json`        | Returns the Playlist manifest                                                                           |
 | `GET`  | `/:playlistId/:position.mp4`        | Serves the video for the manifest position using the configured delivery mode                           |
+| `GET`  | `/:playlistId/random`               | Redirects (`302`) to the video of a random track in the current manifest                                |
 | `GET`  | `/video/:videoId`                   | Takes a YouTube video ID directly, without a Playlist. The trailing `.mp4` is optional                  |
 | `GET`  | `/live/:videoId/:file`              | Returns a Live / VOD relay playlist / segment for the given video ID                                    |
 | `GET`  | `/:playlistId/:position/live/:file` | Returns a Live / VOD relay playlist / segment via a Playlist position                                   |
@@ -86,7 +87,7 @@ The manifest format is as follows. `tracks` is the current order on YouTube, but
 
 Playlist data is fetched with yt-dlp on request and held in memory only for `MANIFEST_CACHE_TTL_MS`. The Playlist order and titles are not stored on disk. `data/` stores each Playlist's position mapping, generation, refresh state, and so on (`slots.json`), plus video data for the selected delivery mode.
 
-If the first fetch fails and no manifest exists yet, `503` is returned. If a previously fetched manifest exists, it is still returned while refresh is failing. If a position has not been assigned yet, the video endpoint refreshes the manifest and tries to resolve it.
+If the first fetch fails and no manifest exists yet, `503` is returned. If a previously fetched manifest exists, it is still returned while refresh is failing. The random endpoint follows the same rules, and returns `404` when the Playlist has no tracks. If a position has not been assigned yet, the video endpoint refreshes the manifest and tries to resolve it.
 
 After a Playlist fetch fails, public manifest requests do not refetch it for `MANIFEST_RETRY_DELAY_MS` (default `30000` ms). During that time the previous manifest is returned, or `503` if nothing is cached. Explicit refreshes through the admin endpoints and the CLI run even during the wait. If the failure information cannot be saved to disk, the in-memory manifest continues to be served.
 

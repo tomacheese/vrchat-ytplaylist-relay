@@ -516,6 +516,62 @@ test('GET /video/:videoId.mp4 in relay mode redirects to the resolved HLS master
   }
 })
 
+describe('GET /:playlistId/random', () => {
+  async function requestRandom(playlistId: string) {
+    return fetch(`${baseUrl}/${playlistId}/random`, { redirect: 'manual' })
+  }
+
+  test.each([
+    [0, '/pl1/0.mp4'],
+    [0.99, '/pl1/1.mp4'],
+  ])('redirects to the selected track (random=%s)', async (value, location) => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(value)
+    try {
+      const res = await requestRandom('pl1')
+      assert.equal(res.status, 302)
+      assert.equal(res.headers.get('location'), location)
+    } finally {
+      random.mockRestore()
+    }
+  })
+
+  test('returns 404 for a Playlist outside the allowlist', async () => {
+    const res = await requestRandom('not-registered')
+    assert.equal(res.status, 404)
+    assert.deepEqual(await res.json(), { error: 'unknown playlistId' })
+  })
+
+  test('returns 404 when the Playlist has no tracks', async () => {
+    config.playlists.push({ playlistId: 'plEmpty', displayName: 'Empty' })
+    primeManifestCacheForTests('plEmpty', {
+      playlistId: 'plEmpty',
+      generation: 1,
+      updatedAt: Date.now(),
+      tracks: [],
+    })
+    try {
+      const res = await requestRandom('plEmpty')
+      assert.equal(res.status, 404)
+      assert.deepEqual(await res.json(), { error: 'playlist has no tracks' })
+    } finally {
+      config.playlists.pop()
+    }
+  })
+
+  test('returns 503 when the manifest is not available', async () => {
+    const previousYtdlpPath = config.ytdlpPath
+    config.ytdlpPath = 'yt-dlp-does-not-exist'
+    config.playlists.push({ playlistId: 'plMissing', displayName: 'Missing' })
+    try {
+      const res = await requestRandom('plMissing')
+      assert.equal(res.status, 503)
+    } finally {
+      config.playlists.pop()
+      config.ytdlpPath = previousYtdlpPath
+    }
+  })
+})
+
 test('playback endpoints accept more than 60 requests from one client', async () => {
   const mediaResponses = await Promise.all(
     Array.from({ length: 61 }, () =>
@@ -2005,6 +2061,12 @@ describe('VOD proxy and the background cache', () => {
         vodBackgroundCache: true,
       },
       { mediaCacheDir: cacheDir, ytdlpPath: scriptPath }
+    )
+    await vi.waitFor(
+      () => {
+        assert.ok(fs.existsSync(callsPath))
+      },
+      { timeout: 4000 }
     )
     await new Promise((resolve) => setTimeout(resolve, 100))
 

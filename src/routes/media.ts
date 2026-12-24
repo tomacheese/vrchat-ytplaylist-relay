@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { PLAYLIST_ID_PATTERN, isPlaylistAllowed } from '../config'
 import type { AppConfig } from '../config'
 import { resolveAndServe } from '../media-delivery'
-import { resolveVideoIdForPosition } from '../refresh'
+import { getManifestForClient, resolveVideoIdForPosition } from '../refresh'
 
 const POSITION_PATTERN = /^(\d+)\.mp4$/
 
@@ -19,6 +19,31 @@ const POSITION_PATTERN = /^(\d+)\.mp4$/
  */
 export function mediaRouter(config: AppConfig): Router {
   const router = Router()
+
+  // Must precede "/:playlistId/:positionFile", which would reject "random" as an invalid position.
+  router.get('/:playlistId/random', (req, res, next) => {
+    const { playlistId } = req.params
+    if (!isPlaylistAllowed(config, playlistId)) {
+      res.status(404).json({ error: 'unknown playlistId' })
+      return
+    }
+
+    getManifestForClient(config, playlistId)
+      .then(({ manifest, error = 'manifest not available yet' }) => {
+        if (!manifest) {
+          res.status(503).json({ error })
+          return
+        }
+        const { tracks } = manifest
+        if (tracks.length === 0) {
+          res.status(404).json({ error: 'playlist has no tracks' })
+          return
+        }
+        const { position } = tracks[Math.floor(Math.random() * tracks.length)]
+        res.redirect(302, `/${encodeURIComponent(playlistId)}/${position}.mp4`)
+      })
+      .catch(next)
+  })
 
   router.get('/:playlistId/:positionFile', (req, res) => {
     const { playlistId, positionFile } = req.params
