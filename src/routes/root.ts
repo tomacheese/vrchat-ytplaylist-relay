@@ -23,6 +23,7 @@ export function rootRouter(config: AppConfig): Router {
         health: '/health',
         manifest: '/:playlistId/manifest.json',
         media: '/:playlistId/:position.mp4',
+        random: '/:playlistId/random',
       },
     })
   })
