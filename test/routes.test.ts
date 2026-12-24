@@ -2062,6 +2062,12 @@ describe('VOD proxy and the background cache', () => {
       },
       { mediaCacheDir: cacheDir, ytdlpPath: scriptPath }
     )
+    await vi.waitFor(
+      () => {
+        assert.ok(fs.existsSync(callsPath))
+      },
+      { timeout: 4000 }
+    )
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     assert.deepEqual([response.status, response.location], [302, MANIFEST_V1])
