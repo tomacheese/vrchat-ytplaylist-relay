@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test, vi } from 'vitest'
+import { characterWidths } from '../src/font-width'
 import { drawArt } from '../src/placeholder-art'
 import { logger } from '../src/logger'
 import {
@@ -8,6 +9,7 @@ import {
   screenTitle,
   sessionFilter,
   STEPS,
+  TITLE_WIDTH,
 } from '../src/placeholder-screen'
 import {
   clearResolveProgress,
@@ -113,11 +115,66 @@ test('the art is a 1280x720 gradient, with the step circles only when asked', ()
   assert.deepEqual(pixel(steps, 850, 356), pixel(plain, 850, 356))
 })
 
-test('screenTitle keeps one line of at most 34 characters', () => {
-  assert.equal(screenTitle(' a\nb '), 'a b')
-  assert.equal(screenTitle('a'.repeat(34)), 'a'.repeat(34))
-  assert.equal(screenTitle('a'.repeat(35)), `${'a'.repeat(33)}…`)
-  assert.equal(screenTitle('😀'.repeat(35)), `${'😀'.repeat(33)}…`)
+/** Full-width 27 px, half-width 15 px, like the real font at the title size. */
+const width = (character: string): number => (character <= '~' ? 15 : 27)
+const lineWidth = (line: string): number => {
+  let sum = 0
+  for (const character of line) sum += width(character)
+  return sum
+}
+
+test('screenTitle keeps one line and every title that fits', () => {
+  assert.equal(screenTitle(' a\nb ', width), 'a b')
+  assert.equal(screenTitle('a'.repeat(73), width), 'a'.repeat(73))
+  assert.equal(screenTitle('あ'.repeat(40), width), 'あ'.repeat(40))
+})
+
+test('screenTitle cuts a long title later than 34 characters and within the width', () => {
+  for (const title of [
+    'a'.repeat(200),
+    'あ'.repeat(200),
+    'Mix 混在 '.repeat(30),
+    '😀'.repeat(200),
+  ]) {
+    const line = screenTitle(title, width)
+    assert.ok(line.endsWith('…'))
+    // eslint-disable-next-line unicorn/prefer-spread
+    assert.ok(Array.from(line).length > 34)
+    assert.ok(lineWidth(line) <= TITLE_WIDTH)
+    // One more character would not have fitted.
+    assert.ok(lineWidth(line) > TITLE_WIDTH - 27)
+  }
+})
+
+test('characterWidths reads advances through the character map of a font', () => {
+  const font = Buffer.alloc(200)
+  const tables = [
+    ['head', 80],
+    ['hhea', 110],
+    ['hmtx', 150],
+    ['cmap', 160],
+  ] as const
+  font.writeUInt16BE(tables.length, 4)
+  for (const [i, [tag, offset]] of tables.entries()) {
+    font.write(tag, 12 + i * 16, 'latin1')
+    font.writeUInt32BE(offset, 12 + i * 16 + 8)
+  }
+  font.writeUInt16BE(1000, 80 + 18)
+  font.writeUInt16BE(2, 110 + 34)
+  // Glyph 0 (missing) is 1000 units wide, glyph 1 is 500.
+  font.writeUInt16BE(1000, 150)
+  font.writeUInt16BE(500, 154)
+  font.writeUInt16BE(1, 162)
+  font.writeUInt32BE(12, 168)
+  font.writeUInt16BE(12, 172)
+  font.writeUInt32BE(1, 184)
+  font.writeUInt32BE(65, 188)
+  font.writeUInt32BE(65, 192)
+  font.writeUInt32BE(1, 196)
+
+  const widths = characterWidths(font, 27)
+  assert.equal(widths('A'), 14)
+  assert.equal(widths('B'), 27)
 })
 
 test('the version appears once: in the art, and not in the per-segment text', () => {

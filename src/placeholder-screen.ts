@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { characterWidths } from './font-width'
 import { STEP_X } from './placeholder-art'
 import type { StepState } from './placeholder-art'
 import type { ResolveProgress, ResolveStage } from './resolve-progress'
@@ -29,7 +30,9 @@ const STAGE_TEXT: Record<ResolveStage, string> = {
   format: '形式を選択中',
 }
 
-const TITLE_LENGTH = 34
+const TITLE_SIZE = 27
+/** Widest title line in pixels; it leaves a margin on both sides of the 1280 px screen. */
+export const TITLE_WIDTH = 1100
 
 /**
  * Debian / Ubuntu `fonts-noto-cjk`. Named by file, because a missing font then fails the generation
@@ -51,14 +54,36 @@ export function screenDetail({ progress, phase }: ScreenState): {
   }
 }
 
-/** One line of at most `TITLE_LENGTH` characters. */
-export function screenTitle(title: string): string {
-  // Counts code points, so an emoji is not cut in half.
+let titleWidths: ((character: string) => number) | undefined
+
+/** Widths in the title's font. The file is read once. */
+function titleWidth(character: string): number {
+  titleWidths ??= characterWidths(
+    fs.readFileSync(`${FONT_DIR}/NotoSansCJK-Regular.ttc`),
+    TITLE_SIZE
+  )
+  return titleWidths(character)
+}
+
+/**
+ * The title as one line, cut with `…` only when it would be wider than `TITLE_WIDTH`.
+ * @param width - Pixel width of one character
+ */
+export function screenTitle(
+  title: string,
+  width: (character: string) => number = titleWidth
+): string {
+  // Splits by code point, so an emoji is not cut in half.
   // eslint-disable-next-line unicorn/prefer-spread
   const characters = Array.from(title.replaceAll(/\p{Cc}+/gu, ' ').trim())
-  return characters.length > TITLE_LENGTH
-    ? `${characters.slice(0, TITLE_LENGTH - 1).join('')}…`
-    : characters.join('')
+  const widths = characters.map((character) => width(character))
+  if (widths.reduce((sum, w) => sum + w, 0) <= TITLE_WIDTH) {
+    return characters.join('')
+  }
+  let used = width('…')
+  let length = 0
+  while (used + widths[length] <= TITLE_WIDTH) used += widths[length++]
+  return `${characters.slice(0, length).join('')}…`
 }
 
 /** `name vX.Y.Z` of the running build; CI writes the release version into package.json. */
@@ -138,7 +163,7 @@ export function sessionFilter(
     drawText(258, {
       textfile: 'title.txt',
       expansion: 'none',
-      fontsize: 27,
+      fontsize: TITLE_SIZE,
       fontcolor: '0xC9D1D9',
       x: CENTERED,
     }),

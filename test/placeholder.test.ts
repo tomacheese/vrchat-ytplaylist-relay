@@ -32,6 +32,11 @@ vi.mock('../src/live-relay', () => ({ ensureLiveRelay: vi.fn() }))
 vi.mock('../src/live-resolve', () => ({ hasFreshResolution: vi.fn() }))
 vi.mock('../src/media-cache', () => ({ triggerBackgroundDownload: vi.fn() }))
 vi.mock('../src/vod-check', () => ({ checkVod: vi.fn() }))
+// Measuring needs the font, which is only installed in the image.
+vi.mock('../src/placeholder-screen', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/placeholder-screen')>()),
+  screenTitle: (title: string) => title,
+}))
 vi.mock('../src/vod-relay', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/vod-relay')>()),
   getVodRelayDurations: vi.fn(),
