@@ -7,14 +7,18 @@ import type { ResolveProgress, ResolveStage } from './resolve-progress'
 
 export interface ScreenState {
   progress: ResolveProgress
-  /** `preparing` once yt-dlp has answered, `ready` once the content is listed. */
-  phase: 'resolving' | 'preparing' | 'ready'
+  /**
+   * `checking` while the video check is still open, `preparing` once yt-dlp has answered, `ready` once
+   * the content is listed.
+   */
+  phase: 'checking' | 'resolving' | 'preparing' | 'ready'
 }
 
 export type Phase = ScreenState['phase']
 
-/** States of the three steps. A session only exists after the video check, so that step is always done. */
+/** States of the three steps. */
 export const STEPS: Record<Phase, readonly StepState[]> = {
+  checking: ['running', 'waiting', 'waiting'],
   resolving: ['done', 'running', 'waiting'],
   preparing: ['done', 'done', 'running'],
   ready: ['done', 'done', 'done'],
@@ -45,11 +49,14 @@ export function screenDetail({ progress, phase }: ScreenState): {
   detail: string
   note: string | null
 } {
+  const details: Record<Phase, string> = {
+    checking: '動画を確認しています',
+    resolving: `映像を取得しています（${STAGE_TEXT[progress.stage]}）`,
+    preparing: '再生の準備をしています',
+    ready: '再生の準備をしています',
+  }
   return {
-    detail:
-      phase === 'resolving'
-        ? `映像を取得しています（${STAGE_TEXT[progress.stage]}）`
-        : '再生の準備をしています',
+    detail: details[phase],
     note: progress.cookies ? '2回目の取得・認証あり' : null,
   }
 }
@@ -114,6 +121,47 @@ function drawText(
 
 const CENTERED = '(w-tw)/2'
 
+/** The version line, the same on every screen. */
+function footer(): string {
+  return drawText(699, {
+    text: `'${buildLabel()}'`,
+    fontsize: 20,
+    fontcolor: '0x6E7681',
+    x: 'w-tw-40',
+  })
+}
+
+/** Why a provisional session is disconnected. */
+export type Notice = 'live' | 'switch'
+
+export const NOTICE_TEXT: Record<Notice, string> = {
+  live: 'ライブ配信のため、一度切断します',
+  switch: '読み込み方法を切り替えるため、一度切断します',
+}
+
+/** The notice screen shown before the disconnect, drawn over the plain background. */
+export function noticeFilter(notice: Notice): string {
+  return [
+    drawText(
+      340,
+      {
+        text: `'${NOTICE_TEXT[notice]}'`,
+        fontsize: 36,
+        fontcolor: '0xE6EDF3',
+        x: CENTERED,
+      },
+      'Bold'
+    ),
+    drawText(400, {
+      text: "'接続し直すと視聴できます'",
+      fontsize: 26,
+      fontcolor: '0xC9D1D9',
+      x: CENTERED,
+    }),
+    footer(),
+  ].join(',')
+}
+
 /** Text that only depends on the steps: burnt once into the background art. `null` omits the steps. */
 export function artFilter(phase: Phase | null): string {
   const labels =
@@ -139,12 +187,7 @@ export function artFilter(phase: Phase | null): string {
       'Bold'
     ),
     ...labels,
-    drawText(699, {
-      text: `'${buildLabel()}'`,
-      fontsize: 20,
-      fontcolor: '0x6E7681',
-      x: 'w-tw-40',
-    }),
+    footer(),
   ].join(',')
 }
 

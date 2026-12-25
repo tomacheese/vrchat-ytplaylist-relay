@@ -1,7 +1,10 @@
 import path from 'node:path'
 import { Router } from 'express'
 import type { AppConfig } from '../config'
-import { sessionPlaylist, sessionSegment } from '../placeholder'
+import { DISCONNECT, sessionPlaylist, sessionSegment } from '../placeholder'
+
+/** A player gives up on 410 at once; on 404 or 503 it re-requests the session playlist in a tight loop. */
+const DISCONNECT_STATUS = 410
 
 const SEGMENT_PATTERN = /^seg([0-9]|[1-5]\d)\.ts$/
 
@@ -10,7 +13,11 @@ export function placeholderRouter(config: AppConfig): Router {
   const router = Router()
 
   router.get('/placeholder/:sessionId/live.m3u8', (req, res) => {
-    const playlist = sessionPlaylist(req.params.sessionId)
+    const playlist = sessionPlaylist(req.params.sessionId, req.ip ?? '')
+    if (playlist === DISCONNECT) {
+      res.status(DISCONNECT_STATUS).json({ error: 'reconnect' })
+      return
+    }
     if (playlist === null) {
       res.status(404).json({ error: 'unknown session' })
       return

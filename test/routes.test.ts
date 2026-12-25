@@ -2203,6 +2203,31 @@ describe('placeholder playlist', () => {
     assert.notEqual(location, before.headers.get('location'))
   })
 
+  test('a live stream behind a slow check gets an error, then the live delivery', async () => {
+    vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
+    const check = Promise.withResolvers<'live'>()
+    vi.mocked(checkVod).mockReturnValue(check.promise)
+    const res = await get('/video/abcdefghijk.mp4')
+    const location = res.headers.get('location') ?? ''
+    assert.ok(location.startsWith('/placeholder/'))
+
+    check.resolve('live')
+    // Lets the session take the answer before the clock moves.
+    await new Promise((resolve) => setImmediate(resolve))
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() + 18_000)
+    assert.equal(await status(location), 410)
+    vi.useRealTimers()
+
+    vi.mocked(resolveVideoInfo).mockResolvedValue({ ...vodInfo, isLive: true })
+    config.liveDelivery = 'redirect'
+    const again = await get('/video/abcdefghijk.mp4')
+    assert.equal(
+      again.headers.get('location'),
+      'https://www.youtube.com/watch?v=abcdefghijk'
+    )
+  })
+
   test('serves listed segments only, falling back to the common one', async () => {
     vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
     const dir = placeholderMediaDir(config)

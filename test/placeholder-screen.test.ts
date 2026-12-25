@@ -88,6 +88,7 @@ test('the line under the steps names the running stage and marks the cookie retr
 
 test('the step states follow the phase', () => {
   assert.deepEqual(STEPS, {
+    checking: ['running', 'waiting', 'waiting'],
     resolving: ['done', 'running', 'waiting'],
     preparing: ['done', 'done', 'running'],
     ready: ['done', 'done', 'done'],
@@ -213,4 +214,14 @@ test('a finished attempt is logged with the time spent in each stage', () => {
   })
   vi.useRealTimers()
   info.mockRestore()
+})
+
+test('while the video is being checked the line says so', () => {
+  assert.equal(
+    screenDetail({
+      progress: { cookies: false, stage: 'playerInfo' },
+      phase: 'checking',
+    }).detail,
+    '動画を確認しています'
+  )
 })

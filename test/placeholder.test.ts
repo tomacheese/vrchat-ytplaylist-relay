@@ -10,6 +10,7 @@ import type { ResolvedVideoInfo } from '../src/live-resolve'
 import { triggerBackgroundDownload } from '../src/media-cache'
 import {
   capturedSession,
+  DISCONNECT,
   choosePlaceholder,
   generatePlaceholderMedia,
   recentlyFailed,
@@ -70,8 +71,8 @@ async function create(
 }
 
 function playlist(id: string): string {
-  const text = sessionPlaylist(id)
-  assert.ok(text)
+  const text = sessionPlaylist(id, 'a')
+  assert.ok(typeof text === 'string')
   return text
 }
 
@@ -153,7 +154,6 @@ describe('session states', () => {
   })
 
   test.each([
-    ['live', { ...muxed, isLive: true }, [5]],
     ['no manifest', { ...muxed, hlsMasterManifestUrl: null }, [5]],
     ['too long a segment', muxed, [11]],
   ])('ends with the placeholder only: %s', async (_name, info, durations) => {
@@ -276,7 +276,7 @@ describe('which requests get a session', () => {
     await vi.advanceTimersByTimeAsync(5000)
     const retry = await create('abcdefghijk', 'a')
     assert.notEqual(retry, failed)
-    assert.equal(sessionPlaylist(failed), null)
+    assert.equal(sessionPlaylist(failed, 'a'), null)
     assert.equal(recentlyFailed(config, 'abcdefghijk'), false)
     assert.equal(capturedSession(config, 'abcdefghijk', 'a'), retry)
   })
@@ -287,10 +287,10 @@ describe('which requests get a session', () => {
     resolution.reject(new Error('x'))
     await vi.advanceTimersByTimeAsync(59_999)
     capturedSession(config, 'other', 'a')
-    assert.ok(sessionPlaylist(id))
+    assert.ok(sessionPlaylist(id, 'a'))
     await vi.advanceTimersByTimeAsync(60_000)
     capturedSession(config, 'other', 'a')
-    assert.equal(sessionPlaylist(id), null)
+    assert.equal(sessionPlaylist(id, 'a'), null)
   })
 
   test('starts the background download for a non-live result', async () => {
@@ -304,6 +304,145 @@ describe('which requests get a session', () => {
     resolution.resolve(muxed)
     await vi.advanceTimersByTimeAsync(0)
     assert.equal(vi.mocked(triggerBackgroundDownload).mock.calls.length, 1)
+  })
+})
+
+describe('a video check slower than 1 s', () => {
+  type Verdict = Awaited<ReturnType<typeof checkVod>>
+  const ID = 'abcdefghijk'
+
+  function slowCheck(): PromiseWithResolvers<Verdict> {
+    const check = Promise.withResolvers<Verdict>()
+    vi.mocked(checkVod).mockReturnValue(check.promise)
+    return check
+  }
+
+  const request = (
+    ip: string,
+    resolution = deferred().promise
+  ): Promise<string | null> => choosePlaceholder(config, ID, ip, resolution)
+
+  async function provisional(resolution = deferred().promise): Promise<string> {
+    const pending = request('a', resolution)
+    await vi.advanceTimersByTimeAsync(1000)
+    const id = await pending
+    assert.ok(id)
+    return id
+  }
+
+  test('starts a provisional session after 1 s, not before', async () => {
+    slowCheck()
+    let id: string | null | undefined
+    const pending = request('a').then((value) => (id = value))
+    await vi.advanceTimersByTimeAsync(999)
+    assert.equal(id, undefined)
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+    assert.ok(id)
+    assert.ok(!playlist(id).includes('ENDLIST'))
+  })
+
+  test('keeps the session when the check confirms a VOD', async () => {
+    const check = slowCheck()
+    const id = await provisional()
+    check.resolve({ title: 'A title' })
+    await vi.advanceTimersByTimeAsync(0)
+    assert.ok(!playlist(id).includes('ENDLIST'))
+    assert.equal(await request('b'), id)
+  })
+
+  test.each([
+    ['live', 'live' as const, 'live'],
+    ['undetermined', null, 'switch'],
+  ])(
+    'on a %s answer lists the notice segments, then disconnects',
+    async (_name, verdict, notice) => {
+      const check = slowCheck()
+      const id = await provisional()
+      const before = count(playlist(id))
+      check.resolve(verdict)
+      await vi.advanceTimersByTimeAsync(0)
+
+      const ending = playlist(id)
+      assert.equal(count(ending), before + 2)
+      assert.ok(!ending.includes('ENDLIST'))
+      // The inert ffmpeg never finishes, so only the command is inspected.
+      void sessionSegment(config, id, before)
+      await vi.advanceTimersByTimeAsync(0)
+      const { spawn } = await import('node:child_process')
+      const inputs = (vi.mocked(spawn).mock.calls.at(-1)?.[1] ?? []) as string[]
+      assert.ok(inputs.some((a) => a.endsWith(`notice-${notice}.ts`)))
+
+      await vi.advanceTimersByTimeAsync(17_999)
+      assert.equal(playlist(id), ending)
+      await vi.advanceTimersByTimeAsync(1)
+      assert.equal(sessionPlaylist(id, 'a'), DISCONNECT)
+    }
+  )
+
+  test('sends the next request after the error straight to the normal flow', async () => {
+    const check = slowCheck()
+    const id = await provisional()
+    check.resolve('live')
+    await vi.advanceTimersByTimeAsync(18_000)
+    // Still on the session until it has been given the error.
+    assert.equal(capturedSession(config, ID, 'a'), id)
+    assert.equal(sessionPlaylist(id, 'a'), DISCONNECT)
+    assert.equal(capturedSession(config, ID, 'a'), null)
+    assert.equal(recentlyFailed(config, ID), false)
+    vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
+    assert.equal(await request('a'), null)
+  })
+
+  test('gives no session when a quick answer says live', async () => {
+    vi.mocked(checkVod).mockResolvedValue('live')
+    assert.equal(await request('a'), null)
+  })
+
+  test('disconnects with the live notice when only yt-dlp finds it live', async () => {
+    const resolution = deferred()
+    const id = await create(ID, 'a', resolution.promise)
+    resolution.resolve({ ...muxed, isLive: true })
+    await vi.advanceTimersByTimeAsync(18_000)
+    assert.equal(sessionPlaylist(id, 'a'), DISCONNECT)
+  })
+
+  test('keeps content that yt-dlp resolved before the answer', async () => {
+    const check = slowCheck()
+    const resolution = deferred()
+    const id = await provisional(resolution.promise)
+    resolution.resolve(muxed)
+    await vi.advanceTimersByTimeAsync(0)
+    check.resolve(null)
+    await vi.advanceTimersByTimeAsync(0)
+    assert.ok(playlist(id).includes('/live/abcdefghijk/seg0.ts'))
+  })
+
+  test('gives no session when yt-dlp answers within the first second', async () => {
+    slowCheck()
+    const resolution = deferred()
+    const pending = request('a', resolution.promise)
+    resolution.resolve(muxed)
+    assert.equal(await pending, null)
+  })
+
+  test('creates one session for concurrent requests', async () => {
+    slowCheck()
+    const first = request('a')
+    await vi.advanceTimersByTimeAsync(500)
+    const second = request('b')
+    await vi.advanceTimersByTimeAsync(1000)
+    assert.ok(await first)
+    assert.equal(await second, await first)
+  })
+
+  test('a live result from yt-dlp is not retried with another placeholder', async () => {
+    const resolution = deferred()
+    await create(ID, 'a', resolution.promise)
+    resolution.resolve({ ...muxed, isLive: true })
+    await vi.advanceTimersByTimeAsync(5000)
+    assert.equal(recentlyFailed(config, ID), false)
+    assert.equal(await request('a'), null)
   })
 })
 
