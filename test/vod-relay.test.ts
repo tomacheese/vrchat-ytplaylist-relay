@@ -29,6 +29,12 @@ vi.mock('node:child_process', () => ({
   spawn: (...args: [string, string[]]) => spawnMock(...args),
 }))
 
+// The fake ffmpeg writes text, not TS; padding has its own tests.
+const padMock = vi.fn((ts: Buffer) => ts)
+vi.mock('../src/ts-continuity', () => ({
+  padContinuity: (ts: Buffer) => padMock(ts),
+}))
+
 /**
  * Reads the timestamp offsets from the ffmpeg arguments: `-itsoffset` preceding the first (video)
  * and second (audio) `-i`, and `-output_ts_offset` placed after the last `-i`.
@@ -203,7 +209,7 @@ test('parseMediaPlaylist reads the init segment, resolves relative URIs and reje
   )
 })
 
-test('buildVodPlaylist marks the boundaries between independently muxed TS segments', async () => {
+test('buildVodPlaylist declares no discontinuity between segments', async () => {
   const { buildVodPlaylist } = await import('../src/vod-relay')
 
   assert.equal(
@@ -216,18 +222,13 @@ test('buildVodPlaylist marks the boundaries between independently muxed TS segme
       '#EXT-X-PLAYLIST-TYPE:VOD',
       '#EXTINF:5.000,',
       'seg0.ts',
-      '#EXT-X-DISCONTINUITY',
       '#EXTINF:4.500,',
       'seg1.ts',
-      '#EXT-X-DISCONTINUITY',
       '#EXTINF:3.000,',
       'seg2.ts',
       '#EXT-X-ENDLIST',
       '',
     ].join('\n')
-  )
-  assert.ok(
-    !buildVodPlaylist([{ duration: 5 }]).includes('#EXT-X-DISCONTINUITY')
   )
 })
 
@@ -284,9 +285,9 @@ test('ensureVodSegment muxes one segment on demand (init prepended), shares conc
     assert.equal(spawnMock.mock.calls.length, 3)
   })
   assert.deepEqual(muxOffsets(), [
-    { video: null, audio: '0.000', output: '0.000' },
-    { video: null, audio: '0.000', output: '5.000' },
-    { video: null, audio: '0.000', output: '10.000' },
+    { video: null, audio: '0.000', output: '1.000' },
+    { video: null, audio: '0.000', output: '6.000' },
+    { video: null, audio: '0.000', output: '11.000' },
   ])
   assert.ok(!spawnMock.mock.calls[0][1].includes('-copyts'))
   // Prefetched segments 1 and 2 are also created. No temporary work files remain.
@@ -299,6 +300,22 @@ test('ensureVodSegment muxes one segment on demand (init prepended), shares conc
 
   assert.equal(await ensureVodSegment('testVideo01', 3), null)
   assert.equal(await ensureVodSegment('unknownVid1', 0), null)
+})
+
+test('ensureVodSegment rejects and leaves no file when padding fails', async () => {
+  const { ensureVodSegment } = await import('../src/vod-relay')
+  const outDir = await prepareRelay({ vodPrefetchWindow: 0 })
+  vi.spyOn(console, 'log').mockImplementation(() => undefined)
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  padMock.mockImplementationOnce(() => {
+    throw new Error('missing TS sync byte at offset 0')
+  })
+
+  await assert.rejects(ensureVodSegment('testVideo01', 0), {
+    message: 'missing TS sync byte at offset 0',
+  })
+  assert.deepEqual(fs.readdirSync(outDir), ['live.m3u8'])
+  vi.restoreAllMocks()
 })
 
 test('ensureVodSegment shifts the whole segment by its video start and keeps only the video/audio EXTINF difference on the audio input', async () => {
@@ -320,9 +337,9 @@ test('ensureVodSegment shifts the whole segment by its video start and keeps onl
     assert.equal(spawnMock.mock.calls.length, 3)
   })
   assert.deepEqual(muxOffsets(), [
-    { video: null, audio: '0.000', output: '0.000' },
-    { video: null, audio: '0.200', output: '5.000' },
-    { video: null, audio: '0.000', output: '10.000' },
+    { video: null, audio: '0.000', output: '1.000' },
+    { video: null, audio: '0.200', output: '6.000' },
+    { video: null, audio: '0.000', output: '11.000' },
   ])
 
   bodies['https://a.example/audio.m3u8'] = mediaPlaylist('https://a.example/s')
