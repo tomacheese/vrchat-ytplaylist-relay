@@ -8,7 +8,14 @@ import { hasFreshResolution } from './live-resolve'
 import type { ResolvedVideoInfo } from './live-resolve'
 import { logger } from './logger'
 import { triggerBackgroundDownload } from './media-cache'
-import { commonFilter, screenTitle, sessionFilter } from './placeholder-screen'
+import { drawArt } from './placeholder-art'
+import {
+  artFilter,
+  screenTitle,
+  sessionFilter,
+  STEPS,
+} from './placeholder-screen'
+import type { Phase } from './placeholder-screen'
 import { getResolveProgress } from './resolve-progress'
 import { checkVod } from './vod-check'
 import { getVodRelayDurations, parseMediaPlaylist } from './vod-relay'
@@ -28,7 +35,7 @@ const MIN_RETENTION_MS = 60_000
 const MAX_SESSIONS = 20
 /** Cannot change once published, so it is fixed (observed YouTube segments: 4-7.7 s). */
 const TARGET_DURATION = 10
-// ponytail: sized for a 2-core host (about 0.7 CPU seconds per segment).
+// ponytail: sized for a 2-core host.
 const MAX_RENDERS = 2
 /** A render slower than this would stall the player, so the common segment is served instead. */
 const RENDER_TIMEOUT_MS = 1500
@@ -82,8 +89,22 @@ function sessionDir(config: AppConfig, sessionId: string): string {
   return path.join(placeholderMediaDir(config), sessionId)
 }
 
+/** The background with everything that does not differ between sessions; `null` is the common one. */
+async function generateArt(dir: string, phase: Phase | null): Promise<string> {
+  const name = phase ?? 'common'
+  const source = path.join(dir, `${name}.ppm`)
+  const image = path.join(dir, `${name}.png`)
+  await fs.promises.writeFile(source, drawArt(phase && STEPS[phase]))
+  await runFfmpeg(
+    ['-i', source, '-vf', artFilter(phase), '-frames:v', '1', image],
+    PENDING_LIMIT_MS
+  )
+  return image
+}
+
 /**
- * Generates the common silent segments `ph0.ts` to `ph59.ts`, which show the heading only. Never rejects.
+ * Generates the art of each phase and the common silent segments `ph0.ts` to `ph59.ts`, which show
+ * the heading only. Never rejects.
  */
 export async function generatePlaceholderMedia(
   config: AppConfig
@@ -93,19 +114,24 @@ export async function generatePlaceholderMedia(
     // Also drops the session renders left by a previous process.
     await fs.promises.rm(dir, { recursive: true, force: true })
     await fs.promises.mkdir(dir, { recursive: true })
+    for (const phase of Object.keys(STEPS) as Phase[]) {
+      await generateArt(dir, phase)
+    }
+    const common = await generateArt(dir, null)
     const args = [
-      '-f',
-      'lavfi',
+      // A still picture: 10 fps keeps generation and rendering cheap.
+      '-loop',
+      '1',
+      '-framerate',
+      '10',
       '-i',
-      'color=c=black:s=1280x720:r=30',
+      common,
       '-f',
       'lavfi',
       '-i',
       'anullsrc=r=44100:cl=stereo',
       '-t',
       String(SEGMENT_COUNT * SEGMENT_SECONDS),
-      '-vf',
-      commonFilter(),
       '-c:v',
       'libx264',
       '-preset',
@@ -113,9 +139,9 @@ export async function generatePlaceholderMedia(
       '-pix_fmt',
       'yuv420p',
       '-g',
-      '60',
+      '20',
       '-keyint_min',
-      '60',
+      '20',
       '-sc_threshold',
       '0',
       '-c:a',
@@ -395,7 +421,7 @@ export function sessionPlaylist(sessionId: string): string | null {
   ].join('\n')
 }
 
-/** Draws the current progress over the common segment, keeping its audio and timestamps. */
+/** Draws the current progress over the common segment's frames, keeping its audio and timestamps. */
 async function renderSegment(
   config: AppConfig,
   sessionId: string,
@@ -406,24 +432,24 @@ async function renderSegment(
   const file = path.join(dir, `seg${String(index)}.ts`)
   const ready = session.outcome !== null && session.outcome.lines !== null
   const preparing = session.preparing ? 'preparing' : 'resolving'
-  const filter = sessionFilter(
-    {
-      progress: getResolveProgress(session.videoId),
-      phase: ready ? 'ready' : preparing,
-    },
+  const phase: Phase = ready ? 'ready' : preparing
+  const text = sessionFilter(
+    { progress: getResolveProgress(session.videoId), phase },
     index * SEGMENT_SECONDS
   )
-  const input = path.resolve(
-    placeholderMediaDir(config),
-    `ph${String(index)}.ts`
-  )
+  const media = path.resolve(placeholderMediaDir(config))
   const args = [
     '-copyts',
     '-i',
-    input,
-    '-vf',
-    // A still picture: fewer frames halve the render time.
-    `fps=10,${filter}`,
+    path.join(media, `ph${String(index)}.ts`),
+    '-i',
+    path.join(media, `${phase}.png`),
+    '-filter_complex',
+    `[0:v][1:v]overlay,${text}[screen]`,
+    '-map',
+    '[screen]',
+    '-map',
+    '0:a',
     '-c:v',
     'libx264',
     '-preset',

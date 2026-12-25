@@ -1,9 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { RESOLVE_STAGES } from './resolve-progress'
+import { STEP_X } from './placeholder-art'
+import type { StepState } from './placeholder-art'
 import type { ResolveProgress, ResolveStage } from './resolve-progress'
-
-export type StepState = 'done' | 'running' | 'waiting'
 
 export interface ScreenState {
   progress: ResolveProgress
@@ -11,70 +10,55 @@ export interface ScreenState {
   phase: 'resolving' | 'preparing' | 'ready'
 }
 
-export interface ScreenLine {
-  label: string
-  state: StepState
-  indented: boolean
+export type Phase = ScreenState['phase']
+
+/** States of the three steps. A session only exists after the video check, so that step is always done. */
+export const STEPS: Record<Phase, readonly StepState[]> = {
+  resolving: ['done', 'running', 'waiting'],
+  preparing: ['done', 'done', 'running'],
+  ready: ['done', 'done', 'done'],
 }
 
-const STAGE_LABELS: Record<ResolveStage, string> = {
-  connect: 'YouTube へ接続',
-  playerInfo: '再生情報の取得',
-  auth: '認証の確認',
-  signature: '署名の解決',
-  format: '形式の選択',
+const STEP_LABELS = ['動画の確認', '映像の取得', '再生の準備']
+
+const STAGE_TEXT: Record<ResolveStage, string> = {
+  connect: 'YouTube へ接続中',
+  playerInfo: '再生情報を取得中',
+  auth: '認証を確認中',
+  signature: '署名を解決中',
+  format: '形式を選択中',
 }
 
-const STATE_STYLE: Record<StepState, { text: string; color: string }> = {
-  done: { text: '完了', color: '0x81c784' },
-  running: { text: '実行中', color: '0xffd54f' },
-  waiting: { text: '待機', color: '0x9e9e9e' },
+const TITLE_LENGTH = 34
+
+/**
+ * Debian / Ubuntu `fonts-noto-cjk`. Named by file, because a missing font then fails the generation
+ * instead of silently falling back to one without Japanese glyphs.
+ */
+const FONT_DIR = '/usr/share/fonts/opentype/noto'
+
+/** The line under the steps, and the smaller note shown for the retry with cookies. */
+export function screenDetail({ progress, phase }: ScreenState): {
+  detail: string
+  note: string | null
+} {
+  return {
+    detail:
+      phase === 'resolving'
+        ? `映像を取得しています（${STAGE_TEXT[progress.stage]}）`
+        : '再生の準備をしています',
+    note: progress.cookies ? '2回目の取得・認証あり' : null,
+  }
 }
 
-/** Title width in half-width columns that fits the screen. */
-const TITLE_COLUMNS = 68
-
-/** The step list. A session only exists after the video check, so that step is always done. */
-export function screenLines({ progress, phase }: ScreenState): ScreenLine[] {
-  const current = RESOLVE_STAGES.indexOf(progress.stage)
-  const stages = RESOLVE_STAGES.filter(
-    (stage) => progress.cookies || (stage !== 'auth' && stage !== 'signature')
-  )
-  const prepare = { resolving: 'waiting', preparing: 'running', ready: 'done' }
-  return [
-    { label: '1. 動画の確認', state: 'done', indented: false },
-    {
-      label: `2. 映像の取得${progress.cookies ? '（2回目\u{3000}認証あり）' : ''}`,
-      state: phase === 'resolving' ? 'running' : 'done',
-      indented: false,
-    },
-    ...stages.map((stage): ScreenLine => {
-      const index = RESOLVE_STAGES.indexOf(stage)
-      let state: StepState = 'waiting'
-      if (phase !== 'resolving' || index < current) state = 'done'
-      else if (index === current) state = 'running'
-      return { label: STAGE_LABELS[stage], state, indented: true }
-    }),
-    {
-      label: '3. 再生の準備',
-      state: prepare[phase] as StepState,
-      indented: false,
-    },
-  ]
-}
-
-/** The title as one line that fits the screen; non-ASCII characters count as two columns. */
+/** One line of at most `TITLE_LENGTH` characters. */
 export function screenTitle(title: string): string {
-  // Splits by code point, so an emoji is not cut in half.
+  // Counts code points, so an emoji is not cut in half.
   // eslint-disable-next-line unicorn/prefer-spread
   const characters = Array.from(title.replaceAll(/\p{Cc}+/gu, ' ').trim())
-  let columns = 0
-  for (const [i, character] of characters.entries()) {
-    columns += character <= '~' ? 1 : 2
-    if (columns > TITLE_COLUMNS)
-      return `${characters.slice(0, i - 1).join('')}…`
-  }
-  return characters.join('')
+  return characters.length > TITLE_LENGTH
+    ? `${characters.slice(0, TITLE_LENGTH - 1).join('')}…`
+    : characters.join('')
 }
 
 /** `name vX.Y.Z` of the running build; CI writes the release version into package.json. */
@@ -87,72 +71,99 @@ function buildLabel(): string {
   return `${name} v${version}`.replaceAll(/[^\w .-]/g, '')
 }
 
-/** A drawtext filter. `options` must not contain untrusted text. */
-function drawText(options: Record<string, string | number>): string {
-  return `drawtext=font=IPAexGothic:${Object.entries(options)
-    .map(([key, value]) => `${key}=${String(value)}`)
-    .join(':')}`
+/**
+ * A drawtext filter with its baseline at `baseline`, so it does not move with the glyphs.
+ * `options` must not contain untrusted text.
+ */
+function drawText(
+  baseline: number,
+  options: Record<string, string | number>,
+  weight: 'Regular' | 'Bold' = 'Regular'
+): string {
+  const filter = `drawtext=fontfile=${FONT_DIR}/NotoSansCJK-${weight}.ttc:y=${String(baseline)}-ascent`
+  return [
+    filter,
+    ...Object.entries(options).map(([key, value]) => `${key}=${String(value)}`),
+  ].join(':')
 }
 
-const HEADING = drawText({
-  text: "'読み込み中'",
-  fontsize: 56,
-  fontcolor: 'white',
-  x: 80,
-  y: 60,
-})
+const CENTERED = '(w-tw)/2'
 
-function footer(elapsed: string): string {
-  return drawText({
-    text: `'${buildLabel()}${elapsed}'`,
-    fontsize: 22,
-    fontcolor: '0x9e9e9e',
-    x: 'w-tw-40',
-    y: 'h-th-30',
-  })
-}
-
-/** Filter for the common segments, which carry nothing session specific. */
-export function commonFilter(): string {
-  return [HEADING, footer('')].join(',')
+/** Text that only depends on the steps: burnt once into the background art. `null` omits the steps. */
+export function artFilter(phase: Phase | null): string {
+  const labels =
+    phase === null
+      ? []
+      : STEP_LABELS.map((label, i) =>
+          drawText(412, {
+            text: `'${label}'`,
+            fontsize: 22,
+            fontcolor: STEPS[phase][i] === 'waiting' ? '0x6E7681' : '0xE6EDF3',
+            x: `${String(STEP_X[i])}-tw/2`,
+          })
+        )
+  return [
+    drawText(
+      202,
+      {
+        text: "'読み込み中'",
+        fontsize: 44,
+        fontcolor: '0xE6EDF3',
+        x: CENTERED,
+      },
+      'Bold'
+    ),
+    ...labels,
+    drawText(699, {
+      text: `'${buildLabel()}'`,
+      fontsize: 20,
+      fontcolor: '0x6E7681',
+      x: 'w-tw-40',
+    }),
+  ].join(',')
 }
 
 /**
- * Filter for a session's segment. The title is read from `title.txt` in ffmpeg's working directory,
- * so it needs no escaping.
+ * The per-segment text of a session, drawn over the art of its phase. The title is read from
+ * `title.txt` in ffmpeg's working directory, so it needs no escaping.
  */
 export function sessionFilter(
   state: ScreenState,
   elapsedSeconds: number
 ): string {
-  const minutes = String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')
+  const { detail, note } = screenDetail(state)
+  const minutes = String(Math.floor(elapsedSeconds / 60))
   const seconds = String(elapsedSeconds % 60).padStart(2, '0')
-  const rows = screenLines(state).flatMap((line, i) => {
-    const style = STATE_STYLE[line.state]
-    const row = { fontsize: 30, fontcolor: style.color, y: 220 + i * 46 }
-    return [
-      drawText({
-        ...row,
-        text: `'${line.label}'`,
-        x: line.indented ? 140 : 80,
-      }),
-      drawText({ ...row, text: `'${style.text}'`, x: 720 }),
-    ]
-  })
   return [
-    // Covers the text already burnt into the common segment used as input.
-    'drawbox=c=black:t=fill',
-    HEADING,
-    drawText({
+    drawText(258, {
       textfile: 'title.txt',
       expansion: 'none',
-      fontsize: 32,
-      fontcolor: 'white',
-      x: 80,
-      y: 145,
+      fontsize: 27,
+      fontcolor: '0xC9D1D9',
+      x: CENTERED,
     }),
-    ...rows,
+    drawText(509, {
+      text: `'${detail}'`,
+      fontsize: 26,
+      fontcolor: '0xE6EDF3',
+      x: CENTERED,
+    }),
+    ...(note === null
+      ? []
+      : [
+          drawText(548, {
+            text: `'${note}'`,
+            fontsize: 21,
+            fontcolor: '0x8B949E',
+            x: CENTERED,
+          }),
+        ]),
     // `\:` keeps the colon out of the filter option syntax.
-    footer(String.raw`　　経過 ${minutes}\:${seconds}`),
+    drawText(699, {
+      text: String.raw`'経過時間 ${minutes}\:${seconds}'`,
+      fontsize: 20,
+      fontcolor: '0x8B949E',
+      x: 40,
+    }),
   ].join(',')
 }

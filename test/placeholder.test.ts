@@ -333,10 +333,10 @@ describe('which segment is served', () => {
     assert.equal(await first, file)
     assert.equal(await second, file)
     assert.equal(ffmpeg.calls().length, 1)
-    const filter =
-      ffmpeg.calls()[0].find((a) => a.startsWith('fps=10,drawbox')) ?? ''
-    assert.ok(filter.includes("text='認証の確認'"))
-    assert.ok(filter.includes('経過 00\\:04'))
+    const filter = ffmpeg.calls()[0].find((a) => a.includes('overlay')) ?? ''
+    assert.ok(filter.includes('認証を確認中'))
+    assert.ok(filter.includes('2回目の取得・認証あり'))
+    assert.ok(filter.includes('経過時間 0\\:04'))
     assert.equal(
       fs.readFileSync(path.join(path.dirname(file), 'title.txt'), 'utf8'),
       'A title'
