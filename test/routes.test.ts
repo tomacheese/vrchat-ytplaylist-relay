@@ -2186,6 +2186,23 @@ describe('placeholder playlist', () => {
     )
   })
 
+  test('a retry after a failure gets a new session without waiting for yt-dlp', async () => {
+    config.deliveryFallback = 'none'
+    const first = Promise.withResolvers<typeof vodInfo>()
+    vi.mocked(resolveVideoInfo).mockReturnValueOnce(first.promise)
+    const before = await get('/video/abcdefghijk.mp4')
+    first.reject(new Error('yt-dlp failed'))
+
+    vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
+    const res = await fetch(`${baseUrl}/video/abcdefghijk.mp4`, {
+      redirect: 'manual',
+      headers: { 'X-Forwarded-For': '203.0.113.9' },
+    })
+    const location = res.headers.get('location') ?? ''
+    assert.ok(location.startsWith('/placeholder/'))
+    assert.notEqual(location, before.headers.get('location'))
+  })
+
   test('serves listed segments only, falling back to the common one', async () => {
     vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
     const dir = placeholderMediaDir(config)
@@ -2195,7 +2212,7 @@ describe('placeholder playlist', () => {
     const location = res.headers.get('location') ?? ''
     const base = location.replace('live.m3u8', '')
 
-    // No real input for ffmpeg, so the render fails and the common segment is served.
+    // No art for ffmpeg to read, so rendering fails and the common segment is served.
     assert.equal(await text(`${base}seg0.ts`), 'common segment')
     assert.equal(await status(`${base}seg3.ts`), 404)
     assert.equal(await status(`${base}title.txt`), 404)

@@ -12,6 +12,7 @@ import {
   capturedSession,
   choosePlaceholder,
   generatePlaceholderMedia,
+  recentlyFailed,
   resetPlaceholderForTests,
   sessionPlaylist,
   sessionSegment,
@@ -71,7 +72,9 @@ function playlist(id: string): string {
 
 const count = (text: string): number => text.split('/placeholder/').length - 1
 
-beforeEach(() => {
+beforeEach(async () => {
+  const { ChildProcess, spawn } = await import('node:child_process')
+  vi.mocked(spawn).mockImplementation(() => new ChildProcess())
   vi.useFakeTimers()
   resetPlaceholderForTests(true)
   vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
@@ -257,19 +260,32 @@ describe('which requests get a session', () => {
     assert.equal(capturedSession(config, 'abcdefghijk', 'a'), null)
   })
 
-  test('a failed session suppresses a new one until it is removed after 60 s idle', async () => {
+  test('a request after a failure gets a new session at once, without a check', async () => {
+    const resolution = deferred()
+    const failed = await create('abcdefghijk', 'a', resolution.promise)
+    resolution.reject(new Error('x'))
+    await vi.advanceTimersByTimeAsync(0)
+    assert.equal(recentlyFailed(config, 'abcdefghijk'), true)
+    vi.mocked(checkVod).mockReturnValue(new Promise(() => undefined))
+
+    await vi.advanceTimersByTimeAsync(5000)
+    const retry = await create('abcdefghijk', 'a')
+    assert.notEqual(retry, failed)
+    assert.equal(sessionPlaylist(failed), null)
+    assert.equal(recentlyFailed(config, 'abcdefghijk'), false)
+    assert.equal(capturedSession(config, 'abcdefghijk', 'a'), retry)
+  })
+
+  test('removes a settled session after 60 s idle', async () => {
     const resolution = deferred()
     const id = await create('abcdefghijk', 'a', resolution.promise)
     resolution.reject(new Error('x'))
     await vi.advanceTimersByTimeAsync(59_999)
-    assert.equal(
-      await choosePlaceholder(config, 'abcdefghijk', 'b', deferred().promise),
-      null
-    )
-    await vi.advanceTimersByTimeAsync(1)
+    capturedSession(config, 'other', 'a')
+    assert.ok(sessionPlaylist(id))
+    await vi.advanceTimersByTimeAsync(60_000)
     capturedSession(config, 'other', 'a')
     assert.equal(sessionPlaylist(id), null)
-    await create()
   })
 
   test('starts the background download for a non-live result', async () => {
@@ -290,16 +306,18 @@ describe('which segment is served', () => {
   const common = (i: number): string =>
     path.resolve(liveRelayOutDir, '_placeholder', `ph${String(i)}.ts`)
 
-  /** Replaces ffmpeg: every child writes its output file and exits with `code` when released. */
-  async function fakeFfmpeg(code: number): Promise<{
-    calls: () => string[][]
-    release: () => void
+  /** Replaces ffmpeg: a child writes its output and exits at once, with the next queued exit code. */
+  async function fakeFfmpeg(): Promise<{
+    codes: number[]
+    encodes: () => string[][]
+    remuxes: () => string[][]
   }> {
     const { ChildProcess, spawn } = await import('node:child_process')
-    const pending: (() => void)[] = []
+    const codes: number[] = []
     vi.mocked(spawn).mockImplementation((_command, args, options) => {
       const child = new ChildProcess()
-      pending.push(() => {
+      const code = codes.shift() ?? 0
+      setImmediate(() => {
         const out = (args as string[]).at(-1) ?? ''
         if (code === 0) {
           fs.writeFileSync(path.join(String(options.cwd), out), 'rendered')
@@ -308,65 +326,90 @@ describe('which segment is served', () => {
       })
       return child
     })
+    const calls = (): string[][] =>
+      vi.mocked(spawn).mock.calls.map((c) => c[1] as string[])
     return {
-      calls: () => vi.mocked(spawn).mock.calls.map((c) => c[1] as string[]),
-      release: () => {
-        for (const finish of pending.splice(0)) finish()
-      },
+      codes,
+      encodes: () => calls().filter((a) => a.includes('libx264')),
+      remuxes: () => calls().filter((a) => a.includes('-itsoffset')),
     }
   }
 
-  test('renders the title, the current stage and the elapsed time once per segment', async () => {
+  const after = (args: string[], flag: string): string =>
+    args[args.indexOf(flag) + 1]
+
+  async function serve(id: string, index: number): Promise<string> {
+    const file = await sessionSegment(config, id, index)
+    assert.ok(file)
+    return path.basename(file)
+  }
+
+  /** Lets the render started at session creation finish. */
+  const settleRenders = (): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, 20))
+
+  beforeEach(() => {
+    // Real timers for the child processes; only the clock is moved by hand.
     vi.useRealTimers()
-    const ffmpeg = await fakeFfmpeg(0)
+    vi.useFakeTimers({ toFake: ['Date'] })
+  })
+
+  test('encodes one picture per state and elapsed step, and only remuxes per segment', async () => {
+    const ffmpeg = await fakeFfmpeg()
     const id = await create()
+    await settleRenders()
+    vi.setSystemTime(Date.now() + 8000)
+
+    assert.equal(await serve(id, 0), 'seg0.ts')
+    assert.equal(await serve(id, 4), 'seg4.ts')
+    assert.equal(ffmpeg.encodes().length, 1)
+    assert.equal(await serve(id, 5), 'seg5.ts')
+    assert.equal(ffmpeg.encodes().length, 2)
+    assert.equal(ffmpeg.remuxes().length, 3)
+    assert.equal(after(ffmpeg.remuxes()[1], '-itsoffset'), '9.400')
+
     startResolveAttempt('abcdefghijk', true)
     observeResolveLine(
       'abcdefghijk',
       '[youtube] x: Downloading player API JSON'
     )
+    await serve(id, 6)
+    const text = ffmpeg.encodes()[2].join(' ')
+    assert.ok(text.includes('認証を確認中'))
+    assert.ok(text.includes('2回目の取得・認証あり'))
+    assert.ok(text.includes('経過時間 0\\:10'))
+  })
 
-    const first = sessionSegment(config, id, 2)
-    const second = sessionSegment(config, id, 2)
-    ffmpeg.release()
-    const file = path.join(liveRelayOutDir, '_placeholder', id, 'seg2.ts')
-    assert.equal(await first, file)
-    assert.equal(await second, file)
-    assert.equal(ffmpeg.calls().length, 1)
-    const filter = ffmpeg.calls()[0].find((a) => a.includes('overlay')) ?? ''
-    assert.ok(filter.includes('認証を確認中'))
-    assert.ok(filter.includes('2回目の取得・認証あり'))
-    assert.ok(filter.includes('経過時間 0\\:04'))
-    assert.equal(
-      fs.readFileSync(path.join(path.dirname(file), 'title.txt'), 'utf8'),
-      'A title'
+  test('retries a failed picture and shows the previous one meanwhile', async () => {
+    const ffmpeg = await fakeFfmpeg()
+    const id = await create()
+    await settleRenders()
+    vi.setSystemTime(Date.now() + 8000)
+
+    ffmpeg.codes.push(1)
+    assert.equal(await serve(id, 5), 'seg5.ts')
+    assert.equal(ffmpeg.encodes().length, 2)
+    assert.equal(await serve(id, 6), 'seg6.ts')
+    assert.equal(ffmpeg.encodes().length, 3)
+    // The first remux used the picture from session creation, the second the retried one.
+    assert.notEqual(
+      after(ffmpeg.remuxes()[1], '-i'),
+      after(ffmpeg.remuxes()[0], '-i')
     )
   })
 
-  test('serves the common segment when two renders are already running', async () => {
-    vi.useRealTimers()
-    const ffmpeg = await fakeFfmpeg(0)
+  test('serves the common segment without remembering it until a picture exists', async () => {
+    const ffmpeg = await fakeFfmpeg()
+    ffmpeg.codes.push(1, 1)
     const id = await create()
-    const running = [
-      sessionSegment(config, id, 0),
-      sessionSegment(config, id, 1),
-    ]
-    assert.equal(await sessionSegment(config, id, 2), common(2))
-    ffmpeg.release()
-    await Promise.all(running)
-    assert.equal(ffmpeg.calls().length, 2)
-  })
+    await settleRenders()
 
-  test('serves the common segment when a render fails', async () => {
-    vi.useRealTimers()
-    const ffmpeg = await fakeFfmpeg(1)
-    const id = await create()
-    const result = sessionSegment(config, id, 0)
-    ffmpeg.release()
-    assert.equal(await result, common(0))
+    assert.equal(await sessionSegment(config, id, 0), common(0))
+    assert.equal(await serve(id, 0), 'seg0.ts')
   })
 
   test('has nothing for an unlisted index or an unknown session', async () => {
+    await fakeFfmpeg()
     const id = await create()
     assert.equal(await sessionSegment(config, id, 3), null)
     assert.equal(await sessionSegment(config, 'unknown', 0), null)

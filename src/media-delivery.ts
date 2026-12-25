@@ -10,7 +10,11 @@ import {
   triggerBackgroundDownload,
 } from './media-cache'
 import { logger } from './logger'
-import { capturedSession, choosePlaceholder } from './placeholder'
+import {
+  capturedSession,
+  choosePlaceholder,
+  recentlyFailed,
+} from './placeholder'
 
 /**
  * Info for building the redirect URL to the republished-file route in Live proxy mode.
@@ -296,6 +300,16 @@ export function resolveAndServe(
       if (
         config.vodDelivery === 'redirect' &&
         config.liveDelivery === 'redirect'
+      ) {
+        redirectToYoutube(res, videoId)
+        return
+      }
+
+      // The placeholder already failed for this video, so answer with the fallback without waiting.
+      if (
+        placeholder &&
+        config.deliveryFallback === 'youtube' &&
+        recentlyFailed(config, videoId)
       ) {
         redirectToYoutube(res, videoId)
         return

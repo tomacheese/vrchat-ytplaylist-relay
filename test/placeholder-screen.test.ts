@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict'
-import { beforeEach, test } from 'vitest'
+import { beforeEach, test, vi } from 'vitest'
 import { drawArt } from '../src/placeholder-art'
-import { screenDetail, screenTitle, STEPS } from '../src/placeholder-screen'
+import { logger } from '../src/logger'
+import {
+  artFilter,
+  screenDetail,
+  screenTitle,
+  sessionFilter,
+  STEPS,
+} from '../src/placeholder-screen'
 import {
   clearResolveProgress,
+  finishResolveAttempt,
   getResolveProgress,
   observeResolveLine,
   startResolveAttempt,
@@ -110,4 +118,42 @@ test('screenTitle keeps one line of at most 34 characters', () => {
   assert.equal(screenTitle('a'.repeat(34)), 'a'.repeat(34))
   assert.equal(screenTitle('a'.repeat(35)), `${'a'.repeat(33)}…`)
   assert.equal(screenTitle('😀'.repeat(35)), `${'😀'.repeat(33)}…`)
+})
+
+test('the version appears once: in the art, and not in the per-segment text', () => {
+  const version = /vrchat-ytplaylist-relay v[\d.]+/g
+  const footers = ([null, 'resolving', 'preparing', 'ready'] as const).map(
+    (phase) => {
+      const art = artFilter(phase)
+      assert.equal(art.match(version)?.length, 1)
+      return art.split(',').at(-1)
+    }
+  )
+  assert.equal(new Set(footers).size, 1)
+  const perSegment = sessionFilter(
+    { progress: { cookies: false, stage: 'connect' }, phase: 'resolving' },
+    0
+  )
+  assert.equal(perSegment.match(version), null)
+})
+
+test('a finished attempt is logged with the time spent in each stage', () => {
+  vi.useFakeTimers({ toFake: ['performance'] })
+  const info = vi.spyOn(logger, 'info').mockImplementation(() => undefined)
+  startResolveAttempt(ID, true)
+  vi.advanceTimersByTime(100)
+  observeResolveLine(ID, '[youtube] x: Downloading tv client config')
+  vi.advanceTimersByTime(250)
+  finishResolveAttempt(ID, 'timeout')
+  assert.deepEqual(info.mock.calls[0][2], {
+    video_id: ID,
+    attempt: 2,
+    cookies: true,
+    outcome: 'timeout',
+    duration_ms: 350,
+    last_stage: 'playerInfo',
+    stage_ms: { connect: 100, playerInfo: 250 },
+  })
+  vi.useRealTimers()
+  info.mockRestore()
 })

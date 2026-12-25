@@ -3,7 +3,11 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { logger } from './logger'
-import { observeResolveLine, startResolveAttempt } from './resolve-progress'
+import {
+  finishResolveAttempt,
+  observeResolveLine,
+  startResolveAttempt,
+} from './resolve-progress'
 import type { YtdlpFlatEntry } from './types'
 import { probeVideoCodec } from './video-probe'
 
@@ -371,6 +375,19 @@ async function runYtdlp(
       observeResolveLine(progressVideoId, line)
     }
   }
+  /** Logs the timing of a tracked attempt once it ends, however it ends. */
+  const timed = async (run: Promise<SpawnResult>): Promise<SpawnResult> => {
+    if (progressVideoId === undefined) return run
+    try {
+      const result = await run
+      finishResolveAttempt(progressVideoId, 'ok')
+      return result
+    } catch (error) {
+      const timedOut = error instanceof YtdlpError && error.code === 'ETIMEDOUT'
+      finishResolveAttempt(progressVideoId, timedOut ? 'timeout' : 'failed')
+      throw error
+    }
+  }
   // tv_samsung makes resolution slow enough to hit the timeout.
   // yt-dlp keeps only the last `youtube:` value, so all youtube args share one.
   let youtubeArgs = 'youtube:player_client=default,-tv_samsung'
@@ -385,13 +402,15 @@ async function runYtdlp(
   extractorArgs.push('--extractor-args', youtubeArgs)
   const operationId = logger.newOperationId()
   try {
-    return await spawnYtdlp(
-      [...extractorArgs, ...args],
-      options,
-      contextLabel,
-      operationId,
-      outputLimit,
-      observer(false)
+    return await timed(
+      spawnYtdlp(
+        [...extractorArgs, ...args],
+        options,
+        contextLabel,
+        operationId,
+        outputLimit,
+        observer(false)
+      )
     )
   } catch (error) {
     const { cookiesFile } = options
@@ -432,19 +451,21 @@ async function runYtdlp(
         error,
       }
     )
-    return await spawnYtdlp(
-      [...extractorArgs, '--cookies', cookiesFile, ...args],
-      {
-        ...options,
-        timeoutMs: Math.min(
-          options.cookiesTimeoutMs ?? options.timeoutMs,
-          options.timeoutMs
-        ),
-      },
-      contextLabel,
-      logger.newOperationId(),
-      outputLimit,
-      observer(true)
+    return await timed(
+      spawnYtdlp(
+        [...extractorArgs, '--cookies', cookiesFile, ...args],
+        {
+          ...options,
+          timeoutMs: Math.min(
+            options.cookiesTimeoutMs ?? options.timeoutMs,
+            options.timeoutMs
+          ),
+        },
+        contextLabel,
+        logger.newOperationId(),
+        outputLimit,
+        observer(true)
+      )
     ).catch((cookieError: unknown) => {
       if (cookieError instanceof YtdlpError && error instanceof YtdlpError) {
         throw new YtdlpError(
