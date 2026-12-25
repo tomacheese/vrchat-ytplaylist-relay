@@ -73,6 +73,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     ytdlpTimeoutMs: 1000,
     ytdlpPotBaseUrl: null,
     ytdlpCookiesFile: null,
+    ytdlpCookiesTimeoutMs: 35_000,
     manifestCacheTtlMs: 60_000,
     manifestRetryDelayMs: 30_000,
     vodDelivery: 'relay',

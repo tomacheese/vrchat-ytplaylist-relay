@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, test, vi } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import {
   downloadVideo,
   fetchPlaylistEntries,
@@ -396,8 +396,9 @@ type FakeMode =
   | 'ok'
   | 'always-fail'
   | 'fail-with-cookies'
-  | 'no-hls-with-cookies'
-  | 'no-hls-always'
+  | 'fail-without-cookies'
+  | 'hang-with-cookies'
+  | 'hang-without-cookies'
 
 /** Fake yt-dlp that appends one JSON argv line per invocation to `invocations.log`. */
 function cookieFake(mode: FakeMode): {
@@ -420,26 +421,26 @@ fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + String.from
 const template = args.includes('-o') ? args[args.indexOf('-o') + 1] : undefined
 const withCookies = args.includes('--cookies')
 const mode = ${JSON.stringify(mode)}
-if (template && !withCookies && args.includes('--max-filesize')) {
+if (template && withCookies && args.includes('--max-filesize')) {
   const leftover = path.join(path.dirname(template), 'leftover.bin')
   if (fs.existsSync(leftover)) process.exit(2)
 }
-if (mode === 'always-fail' || (mode === 'fail-with-cookies' && withCookies)) {
+const hang = () => new Promise(() => setInterval(() => {}, 1000))
+if (mode === 'hang-without-cookies' && !withCookies) await hang()
+if (mode === 'hang-with-cookies' && withCookies) await hang()
+if (
+  mode === 'always-fail' ||
+  (mode === 'fail-with-cookies' && withCookies) ||
+  ((mode === 'fail-without-cookies' || mode === 'hang-with-cookies') && !withCookies)
+) {
   if (template && args.includes('--max-filesize')) {
     fs.writeFileSync(path.join(path.dirname(template), 'leftover.bin'), Buffer.alloc(1000))
   }
+  fs.writeSync(2, withCookies ? 'cookie-error' : 'anonymous-error')
   process.exit(1)
 }
-if (mode === 'no-hls-always' || (mode === 'no-hls-with-cookies' && withCookies)) {
-  process.stdout.write(JSON.stringify({ formats: [], from: withCookies ? 'cookies' : 'plain' }))
-  process.exit(0)
-}
-if (mode === 'no-hls-with-cookies') {
-  process.stdout.write(JSON.stringify({ formats: [{ protocol: 'm3u8_native' }], from: 'plain' }))
-  process.exit(0)
-}
 if (template) fs.writeFileSync(template.replace('%(ext)s', 'mp4'), 'video')
-else process.stdout.write(JSON.stringify({ entries: [] }))
+else process.stdout.write(JSON.stringify({ entries: [], formats: [], from: withCookies ? 'cookies' : 'plain' }))
 `,
     { mode: 0o755 }
   )
@@ -455,16 +456,10 @@ else process.stdout.write(JSON.stringify({ entries: [] }))
   }
 }
 
-function withoutCookies(argv: string[]): string[] {
-  const index = argv.indexOf(COOKIES_FLAG)
-  return index === -1
-    ? argv
-    : [...argv.slice(0, index), ...argv.slice(index + 2)]
-}
-
 for (const [name, run] of operations) {
-  test(`${name} passes --cookies after the PO Token args when the cookies file exists and is non-empty`, async () => {
+  test(`${name} runs once without --cookies when the anonymous run succeeds`, async () => {
     const { scriptPath, cookiesPath, invocations } = cookieFake('ok')
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
     await run({
       ytdlpPath: scriptPath,
       timeoutMs: 5000,
@@ -473,15 +468,42 @@ for (const [name, run] of operations) {
     })
     const [argv, ...rest] = invocations()
     assert.equal(rest.length, 0)
-    const cookiesIndex = argv.indexOf(COOKIES_FLAG)
-    assert.notEqual(cookiesIndex, -1)
-    assert.equal(argv[cookiesIndex + 1], cookiesPath)
-    assert.ok(argv.lastIndexOf(EXTRACTOR_ARGS_FLAG) < cookiesIndex)
+    assert.equal(argv.includes(COOKIES_FLAG), false)
     assert.deepEqual(youtubeArgs(argv), [YOUTUBE_POT_ARGS])
+    assert.equal(warnSpy.mock.calls.length, 0)
   })
 
-  test(`${name} adds no --cookies when the file is unset, null, missing, empty or a directory`, async () => {
-    const { scriptPath, invocations } = cookieFake('ok')
+  test(`${name} retries with --cookies after the PO Token args when the anonymous run fails`, async () => {
+    const { scriptPath, cookiesPath, invocations } = cookieFake(
+      'fail-without-cookies'
+    )
+    vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+    await run({
+      ytdlpPath: scriptPath,
+      timeoutMs: 5000,
+      potBaseUrl: 'http://bgutil-provider:4416',
+      cookiesFile: cookiesPath,
+    })
+    const [plain, withCookie, ...rest] = invocations()
+    assert.equal(rest.length, 0)
+    const cookiesIndex = withCookie.indexOf(COOKIES_FLAG)
+    assert.equal(withCookie[cookiesIndex + 1], cookiesPath)
+    assert.ok(withCookie.lastIndexOf(EXTRACTOR_ARGS_FLAG) < cookiesIndex)
+    assert.deepEqual(youtubeArgs(withCookie), [YOUTUBE_POT_ARGS])
+    assert.equal(plain.includes(COOKIES_FLAG), false)
+    assert.equal(warnSpy.mock.calls.length, 1)
+    const [event, , fields] = warnSpy.mock.calls[0]
+    assert.equal(event, 'ytdlp.cookies.fallback')
+    assert.ok(fields?.operation_id)
+    assert.ok(fields.error instanceof YtdlpError)
+    assert.equal('reason' in fields, false)
+  })
+
+  test(`${name} never retries when the cookies file is unset, null, missing, empty or a directory`, async () => {
+    const { scriptPath, invocations } = cookieFake('always-fail')
+    vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
     const dir = path.dirname(scriptPath)
     const emptyPath = path.join(dir, 'empty.txt')
     fs.writeFileSync(emptyPath, '')
@@ -493,70 +515,42 @@ for (const [name, run] of operations) {
       dir,
     ]
     for (const cookiesFile of candidates) {
-      await run({ ytdlpPath: scriptPath, timeoutMs: 5000, cookiesFile })
+      await assert.rejects(
+        run({ ytdlpPath: scriptPath, timeoutMs: 5000, cookiesFile }),
+        YtdlpError
+      )
     }
     const all = invocations()
     assert.equal(all.length, candidates.length)
     for (const argv of all) assert.equal(argv.includes(COOKIES_FLAG), false)
+    assert.equal(warnSpy.mock.calls.length, 0)
   })
 
-  test(`${name} retries once without cookies when the run with cookies fails and returns the retry's result`, async () => {
+  test(`${name} succeeds despite a cookies file that would make yt-dlp fail`, async () => {
     const { scriptPath, cookiesPath, invocations } =
       cookieFake('fail-with-cookies')
-    vi.spyOn(logger, 'error').mockImplementation(() => undefined)
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
     await run({
       ytdlpPath: scriptPath,
       timeoutMs: 5000,
-      potBaseUrl: 'http://bgutil-provider:4416',
       cookiesFile: cookiesPath,
     })
-    const all = invocations()
-    assert.equal(all.length, 2)
-    assert.equal(all[0].includes(COOKIES_FLAG), true)
-    assert.deepEqual(all[1], withoutCookies(all[0]))
-    assert.deepEqual(youtubeArgs(all[1]), [YOUTUBE_POT_ARGS])
-    assert.equal(warnSpy.mock.calls.length, 1)
-    assert.equal(warnSpy.mock.calls[0][0], 'ytdlp.cookies.fallback')
+    assert.equal(invocations().length, 1)
   })
 
-  test(`${name} rejects with the retry's error after exactly two runs when both fail`, async () => {
+  test(`${name} rejects after exactly two runs when both fail`, async () => {
     const { scriptPath, cookiesPath, invocations } = cookieFake('always-fail')
     vi.spyOn(logger, 'error').mockImplementation(() => undefined)
     vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
     await assert.rejects(
       run({ ytdlpPath: scriptPath, timeoutMs: 5000, cookiesFile: cookiesPath }),
-      (error: unknown) => error instanceof YtdlpError
+      { name: 'YtdlpError', code: 1, stderr: 'cookie-error\nanonymous-error' }
     )
     assert.equal(invocations().length, 2)
-  })
-
-  test(`${name} does not retry a failed run that did not use cookies`, async () => {
-    const { scriptPath, invocations } = cookieFake('always-fail')
-    vi.spyOn(logger, 'error').mockImplementation(() => undefined)
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
-    await assert.rejects(
-      run({ ytdlpPath: scriptPath, timeoutMs: 5000, cookiesFile: null }),
-      (error: unknown) => error instanceof YtdlpError
-    )
-    assert.equal(invocations().length, 1)
-    assert.equal(warnSpy.mock.calls.length, 0)
-  })
-
-  test(`${name} logs no fallback warning when the run with cookies succeeds`, async () => {
-    const { scriptPath, cookiesPath } = cookieFake('ok')
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
-    await run({
-      ytdlpPath: scriptPath,
-      timeoutMs: 5000,
-      cookiesFile: cookiesPath,
-    })
-    assert.equal(warnSpy.mock.calls.length, 0)
   })
 }
 
 test('the cookie fallback logs neither cookie file contents nor its path', async () => {
-  const { scriptPath, cookiesPath } = cookieFake('fail-with-cookies')
+  const { scriptPath, cookiesPath } = cookieFake('fail-without-cookies')
   const output: string[] = []
   for (const method of ['log', 'warn', 'error'] as const) {
     vi.spyOn(console, method).mockImplementation((line: unknown) => {
@@ -574,9 +568,55 @@ test('the cookie fallback logs neither cookie file contents nor its path', async
   assert.equal(joined.includes(cookiesPath), false)
 })
 
-test('downloadVideo retries from an empty temp directory after a failed cookie run left files over the size limit', async () => {
-  const { scriptPath, cookiesPath, invocations } =
-    cookieFake('fail-with-cookies')
+test('resolveVideoJson returns the cookie result without HLS formats when the anonymous run fails', async () => {
+  const { scriptPath, cookiesPath } = cookieFake('fail-without-cookies')
+  vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+  vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+  const json = await resolveVideoJson('abcdefghijk', {
+    ytdlpPath: scriptPath,
+    timeoutMs: 5000,
+    cookiesFile: cookiesPath,
+  })
+  assert.equal((json as { from: string }).from, 'cookies')
+})
+
+test('a hanging cookie run ends after the cookie timeout', async () => {
+  const { scriptPath, cookiesPath } = cookieFake('hang-with-cookies')
+  vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+  vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+  await assert.rejects(
+    resolveVideoJson('abcdefghijk', {
+      ytdlpPath: scriptPath,
+      timeoutMs: 4000,
+      cookiesTimeoutMs: 500,
+      cookiesFile: cookiesPath,
+    }),
+    {
+      code: 'ETIMEDOUT',
+      message: 'yt-dlp timed out after 500ms for video abcdefghijk',
+    }
+  )
+})
+
+test('a timed-out anonymous run is followed by the cookie run', async () => {
+  const { scriptPath, cookiesPath, invocations } = cookieFake(
+    'hang-without-cookies'
+  )
+  vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+  vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+  const json = await resolveVideoJson('abcdefghijk', {
+    ytdlpPath: scriptPath,
+    timeoutMs: 1500,
+    cookiesFile: cookiesPath,
+  })
+  assert.equal((json as { from: string }).from, 'cookies')
+  assert.equal(invocations().length, 2)
+})
+
+test('downloadVideo retries from an empty temp directory after a failed anonymous run left files over the size limit', async () => {
+  const { scriptPath, cookiesPath, invocations } = cookieFake(
+    'fail-without-cookies'
+  )
   vi.spyOn(logger, 'error').mockImplementation(() => undefined)
   vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
   const destPath = path.join(path.dirname(scriptPath), 'cached.mp4')
@@ -589,62 +629,6 @@ test('downloadVideo retries from an empty temp directory after a failed cookie r
   })
   assert.equal(invocations().length, 2)
   assert.equal(fs.readFileSync(destPath, 'utf8'), 'video')
-})
-
-const hasHls = (json: unknown): boolean =>
-  (json as { formats: { protocol: string }[] }).formats.some(
-    (format) => format.protocol === 'm3u8_native'
-  )
-
-describe('resolveVideoJson retry when the cookie run has no HLS format', () => {
-  const resolve = (scriptPath: string, cookiesFile: string | null) =>
-    resolveVideoJson(
-      'abcdefghijk',
-      { ytdlpPath: scriptPath, timeoutMs: 5000, cookiesFile },
-      hasHls
-    )
-
-  test('retries once without cookies and uses the retry result when it has an HLS format', async () => {
-    const { scriptPath, cookiesPath, invocations } = cookieFake(
-      'no-hls-with-cookies'
-    )
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
-    const json = await resolve(scriptPath, cookiesPath)
-    assert.equal((json as { from: string }).from, 'plain')
-    const all = invocations()
-    assert.equal(all.length, 2)
-    assert.equal(all[0].includes(COOKIES_FLAG), true)
-    assert.deepEqual(all[1], withoutCookies(all[0]))
-    assert.deepEqual(youtubeArgs(all[1]), [YOUTUBE_ARGS])
-    assert.equal(warnSpy.mock.calls.length, 1)
-    assert.equal(warnSpy.mock.calls[0][0], 'ytdlp.cookies.fallback')
-  })
-
-  test('keeps the cookie result after a single retry when the retry has no HLS format either', async () => {
-    const { scriptPath, cookiesPath, invocations } = cookieFake('no-hls-always')
-    vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
-    const json = await resolve(scriptPath, cookiesPath)
-    assert.equal((json as { from: string }).from, 'cookies')
-    assert.equal(invocations().length, 2)
-  })
-
-  test('does not retry when the cookie run has an HLS format', async () => {
-    const { scriptPath, cookiesPath, invocations } = cookieFake('ok')
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
-    await resolveVideoJson(
-      'abcdefghijk',
-      { ytdlpPath: scriptPath, timeoutMs: 5000, cookiesFile: cookiesPath },
-      () => true
-    )
-    assert.equal(invocations().length, 1)
-    assert.equal(warnSpy.mock.calls.length, 0)
-  })
-
-  test('does not retry when cookies were not used', async () => {
-    const { scriptPath, invocations } = cookieFake('no-hls-always')
-    await resolve(scriptPath, null)
-    assert.equal(invocations().length, 1)
-  })
 })
 
 function argRecordingDownloader(dir: string): {

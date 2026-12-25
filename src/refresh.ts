@@ -90,6 +90,7 @@ function startRelayWarmups(config: AppConfig): void {
           ytdlpPath: config.ytdlpPath,
           potBaseUrl: config.ytdlpPotBaseUrl,
           cookiesFile: config.ytdlpCookiesFile,
+          cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
           timeoutMs: config.ytdlpTimeoutMs,
           cacheTtlMs: config.manifestCacheTtlMs,
         })
@@ -179,6 +180,7 @@ function runRefresh(
             ytdlpPath: config.ytdlpPath,
             potBaseUrl: config.ytdlpPotBaseUrl,
             cookiesFile: config.ytdlpCookiesFile,
+            cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
             timeoutMs: config.ytdlpTimeoutMs,
           })
           const { state, manifest } = await withSlotStateLock(
