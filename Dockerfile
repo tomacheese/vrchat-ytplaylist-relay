@@ -26,10 +26,11 @@ RUN pnpm run build
 FROM node:26-bookworm-slim AS runtime
 
 # ffmpeg: required in "proxy" mode to merge video (DASH) + audio (DASH) into mp4.
+# fonts-ipaexfont-gothic: Japanese text on the placeholder screen (PLACEHOLDER_PLAYLIST).
 # ca-certificates: needed for yt-dlp / Node HTTPS. curl: used to fetch the yt-dlp standalone binary.
 # hadolint ignore=DL3008
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl \
+  && apt-get install -y --no-install-recommends ffmpeg fonts-ipaexfont-gothic ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
 
 # Use the yt-dlp standalone binary (yt-dlp_linux, a self-contained PyInstaller build), not pip.

@@ -8,7 +8,9 @@ import { hasFreshResolution } from './live-resolve'
 import type { ResolvedVideoInfo } from './live-resolve'
 import { logger } from './logger'
 import { triggerBackgroundDownload } from './media-cache'
-import { isConfirmedVod } from './vod-check'
+import { commonFilter, screenTitle, sessionFilter } from './placeholder-screen'
+import { getResolveProgress } from './resolve-progress'
+import { checkVod } from './vod-check'
 import { getVodRelayDurations, parseMediaPlaylist } from './vod-relay'
 
 const SEGMENT_SECONDS = 2
@@ -26,6 +28,10 @@ const MIN_RETENTION_MS = 60_000
 const MAX_SESSIONS = 20
 /** Cannot change once published, so it is fixed (observed YouTube segments: 4-7.7 s). */
 const TARGET_DURATION = 10
+// ponytail: sized for a 2-core host (about 0.7 CPU seconds per segment).
+const MAX_RENDERS = 2
+/** A render slower than this would stall the player, so the common segment is served instead. */
+const RENDER_TIMEOUT_MS = 1500
 
 interface Session {
   videoId: string
@@ -33,6 +39,10 @@ interface Session {
   lastAccessedAt: number
   /** Client IPs that were redirected to this session. */
   members: Set<string>
+  /** True once yt-dlp has answered. */
+  preparing: boolean
+  /** Rendered segment files by index. */
+  renders: Map<number, Promise<string>>
   /** null while pending. `lines` are the real content's playlist lines, or null on failure. */
   outcome: { at: number; lines: string[] | null } | null
 }
@@ -42,16 +52,23 @@ const sessions = new Map<string, Session>()
 /** True once the placeholder segments exist. */
 let mediaReady = false
 
+let activeRenders = 0
+
 export function placeholderMediaDir(config: AppConfig): string {
   // Not a videoId, so the relay's orphan cleanup leaves it alone.
   return path.join(config.liveRelayOutDir, '_placeholder')
 }
 
-function runFfmpeg(args: string[]): Promise<void> {
+function runFfmpeg(
+  args: string[],
+  timeout: number,
+  cwd?: string
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn('ffmpeg', ['-loglevel', 'error', '-y', ...args], {
       stdio: 'ignore',
-      timeout: PENDING_LIMIT_MS,
+      timeout,
+      cwd,
     })
     child.on('error', reject)
     child.on('close', (code) => {
@@ -61,14 +78,22 @@ function runFfmpeg(args: string[]): Promise<void> {
   })
 }
 
-/** Generates the black, silent placeholder segments `ph0.ts` to `ph59.ts`. Never rejects. */
+function sessionDir(config: AppConfig, sessionId: string): string {
+  return path.join(placeholderMediaDir(config), sessionId)
+}
+
+/**
+ * Generates the common silent segments `ph0.ts` to `ph59.ts`, which show the heading only. Never rejects.
+ */
 export async function generatePlaceholderMedia(
   config: AppConfig
 ): Promise<void> {
   const dir = placeholderMediaDir(config)
   try {
+    // Also drops the session renders left by a previous process.
+    await fs.promises.rm(dir, { recursive: true, force: true })
     await fs.promises.mkdir(dir, { recursive: true })
-    await runFfmpeg([
+    const args = [
       '-f',
       'lavfi',
       '-i',
@@ -79,6 +104,8 @@ export async function generatePlaceholderMedia(
       'anullsrc=r=44100:cl=stereo',
       '-t',
       String(SEGMENT_COUNT * SEGMENT_SECONDS),
+      '-vf',
+      commonFilter(),
       '-c:v',
       'libx264',
       '-preset',
@@ -102,12 +129,29 @@ export async function generatePlaceholderMedia(
       '-segment_format',
       'mpegts',
       path.join(dir, 'ph%d.ts'),
-    ])
+    ]
+    await runFfmpeg(args, PENDING_LIMIT_MS)
     mediaReady = true
   } catch (error) {
     logger.error(
       'placeholder.media.failed',
       'Failed to generate the placeholder; the placeholder playlist stays off',
+      { error }
+    )
+  }
+}
+
+/** drawtext reads the title from a file, so untrusted text never enters the filter syntax. */
+function writeTitle(config: AppConfig, sessionId: string, title: string): void {
+  try {
+    const dir = sessionDir(config, sessionId)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'title.txt'), screenTitle(title))
+  } catch (error) {
+    // Rendering then fails, and the common segments are served.
+    logger.warn(
+      'placeholder.media.failed',
+      'Failed to prepare placeholder session files',
       { error }
     )
   }
@@ -132,6 +176,19 @@ function expirePending(session: Session): void {
   if (Date.now() - session.createdAt >= PENDING_LIMIT_MS) settle(session, null)
 }
 
+function removeSession(config: AppConfig, id: string): void {
+  sessions.delete(id)
+  fs.promises
+    .rm(sessionDir(config, id), { recursive: true, force: true })
+    .catch((error: unknown) => {
+      logger.warn(
+        'placeholder.media.failed',
+        'Failed to remove placeholder session files',
+        { error }
+      )
+    })
+}
+
 /** Fails overdue pending sessions and removes idle settled ones. */
 function sweep(config: AppConfig): void {
   const retention = Math.max(config.liveRelayIdleTtlMs, MIN_RETENTION_MS)
@@ -139,7 +196,7 @@ function sweep(config: AppConfig): void {
     expirePending(session)
     if (session.outcome === null) continue
     const lastUsed = Math.max(session.lastAccessedAt, session.outcome.at)
-    if (Date.now() - lastUsed >= retention) sessions.delete(id)
+    if (Date.now() - lastUsed >= retention) removeSession(config, id)
   }
 }
 
@@ -237,6 +294,7 @@ async function fill(
   const { videoId } = session
   try {
     const info = await resolution
+    session.preparing = true
     // The redirect to the session skips the normal flow, so its background download starts here.
     if (!info.isLive && config.vodBackgroundCache) {
       triggerBackgroundDownload(config, videoId)
@@ -276,11 +334,11 @@ export async function choosePlaceholder(
   if (before !== null) return before.id
   if (sessions.size >= MAX_SESSIONS) return null
 
-  const confirmed = await Promise.race([
-    resolution.then(() => false).catch(() => false),
-    isConfirmedVod(videoId),
+  const video = await Promise.race([
+    resolution.then(() => null).catch(() => null),
+    checkVod(videoId),
   ])
-  if (!confirmed) return null
+  if (video === null) return null
   // Concurrent requests may have created sessions during the check.
   const after = joinPending(videoId, ip)
   if (after !== null) return after.id
@@ -293,14 +351,26 @@ export async function choosePlaceholder(
     createdAt: now,
     lastAccessedAt: now,
     members: new Set([ip]),
+    preparing: false,
+    renders: new Map(),
     outcome: null,
   }
   sessions.set(id, session)
+  writeTitle(config, id, video.title)
   logger.info('placeholder.session.created', 'Placeholder session created', {
     video_id: videoId,
   })
   void fill(config, session, resolution)
   return id
+}
+
+/** Placeholder segments listed so far; frozen once the session settles. */
+function publishedCount({ outcome, createdAt }: Session): number {
+  const elapsed = (outcome?.at ?? Date.now()) - createdAt
+  return Math.min(
+    Math.floor(elapsed / (SEGMENT_SECONDS * 1000)) + AHEAD_SEGMENTS,
+    SEGMENT_COUNT
+  )
 }
 
 /** The session's playlist: append-only placeholder, then the real content and `ENDLIST` once settled. */
@@ -309,29 +379,114 @@ export function sessionPlaylist(sessionId: string): string | null {
   if (!session) return null
   expirePending(session)
   session.lastAccessedAt = Date.now()
-  const { outcome, createdAt } = session
-  const elapsed = (outcome?.at ?? Date.now()) - createdAt
-  const count = Math.min(
-    Math.floor(elapsed / (SEGMENT_SECONDS * 1000)) + AHEAD_SEGMENTS,
-    SEGMENT_COUNT
-  )
+  const { outcome } = session
   return [
     '#EXTM3U',
     '#EXT-X-VERSION:3',
     `#EXT-X-TARGETDURATION:${String(TARGET_DURATION)}`,
     '#EXT-X-MEDIA-SEQUENCE:0',
     '#EXT-X-PLAYLIST-TYPE:EVENT',
-    ...Array.from({ length: count }, (_, i) => [
+    ...Array.from({ length: publishedCount(session) }, (_, i) => [
       `#EXTINF:${SEGMENT_SECONDS.toFixed(3)},`,
-      `/placeholder/segments/ph${String(i)}.ts`,
+      `/placeholder/${sessionId}/seg${String(i)}.ts`,
     ]).flat(),
     ...(outcome === null ? [] : [...(outcome.lines ?? []), '#EXT-X-ENDLIST']),
     '',
   ].join('\n')
 }
 
+/** Draws the current progress over the common segment, keeping its audio and timestamps. */
+async function renderSegment(
+  config: AppConfig,
+  sessionId: string,
+  session: Session,
+  index: number
+): Promise<string> {
+  const dir = sessionDir(config, sessionId)
+  const file = path.join(dir, `seg${String(index)}.ts`)
+  const ready = session.outcome !== null && session.outcome.lines !== null
+  const preparing = session.preparing ? 'preparing' : 'resolving'
+  const filter = sessionFilter(
+    {
+      progress: getResolveProgress(session.videoId),
+      phase: ready ? 'ready' : preparing,
+    },
+    index * SEGMENT_SECONDS
+  )
+  const input = path.resolve(
+    placeholderMediaDir(config),
+    `ph${String(index)}.ts`
+  )
+  const args = [
+    '-copyts',
+    '-i',
+    input,
+    '-vf',
+    // A still picture: fewer frames halve the render time.
+    `fps=10,${filter}`,
+    '-c:v',
+    'libx264',
+    '-preset',
+    'ultrafast',
+    '-tune',
+    'stillimage',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'copy',
+    '-muxdelay',
+    '0',
+    '-muxpreload',
+    '0',
+    '-f',
+    'mpegts',
+    `${path.basename(file)}.tmp`,
+  ]
+  await runFfmpeg(args, RENDER_TIMEOUT_MS, dir)
+  await fs.promises.rename(`${file}.tmp`, file)
+  return file
+}
+
+/**
+ * The file to serve for a listed placeholder segment: the session's rendering, or the common segment
+ * when rendering is busy, slow or broken. Null for an unknown session or an unlisted index.
+ */
+export async function sessionSegment(
+  config: AppConfig,
+  sessionId: string,
+  index: number
+): Promise<string | null> {
+  const session = sessions.get(sessionId)
+  if (!session || index >= publishedCount(session)) return null
+  session.lastAccessedAt = Date.now()
+  const common = path.resolve(
+    placeholderMediaDir(config),
+    `ph${String(index)}.ts`
+  )
+  let render = session.renders.get(index)
+  if (!render) {
+    if (activeRenders >= MAX_RENDERS) return common
+    activeRenders++
+    render = renderSegment(config, sessionId, session, index).finally(() => {
+      activeRenders--
+    })
+    session.renders.set(index, render)
+  }
+  try {
+    return await render
+  } catch (error) {
+    logger.warn(
+      'placeholder.media.failed',
+      'Failed to render a placeholder segment; serving the common one',
+      { video_id: session.videoId, error }
+    )
+    return common
+  }
+}
+
 /** For tests: drops every session and sets whether the placeholder media counts as generated. */
 export function resetPlaceholderForTests(ready: boolean): void {
   sessions.clear()
   mediaReady = ready
+  activeRenders = 0
 }

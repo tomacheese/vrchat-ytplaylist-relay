@@ -46,6 +46,7 @@ function resolveVideoInfoFor(
   return resolveVideoInfo(videoId, {
     ytdlpPath: config.ytdlpPath,
     potBaseUrl: config.ytdlpPotBaseUrl,
+    trackProgress: config.placeholderPlaylist && config.vodDelivery === 'relay',
     cookiesFile: config.ytdlpCookiesFile,
     cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
     timeoutMs: config.ytdlpTimeoutMs,

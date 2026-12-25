@@ -40,8 +40,8 @@ export function createApp(config: AppConfig): Express {
         const isRelaySegmentRequest = [
           '/live/:videoId/:file',
           '/:playlistId/:position/live/:file',
-          '/placeholder/segments/:file',
           '/placeholder/:sessionId/live.m3u8',
+          '/placeholder/:sessionId/:file',
         ].includes(route)
         const statusCode = res.statusCode
         if ((isHealthCheck || isRelaySegmentRequest) && statusCode < 400) return

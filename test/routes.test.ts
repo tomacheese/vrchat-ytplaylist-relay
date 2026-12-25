@@ -23,7 +23,7 @@ import {
   placeholderMediaDir,
 } from '../src/placeholder'
 import { primeManifestCacheForTests } from '../src/refresh'
-import { isConfirmedVod } from '../src/vod-check'
+import { checkVod } from '../src/vod-check'
 
 /** Parses a JSON log line as an object so field assertions can use it. */
 function parseLogRecord(line: string): Record<string, unknown> {
@@ -41,7 +41,7 @@ vi.mock('../src/live-resolve', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/live-resolve')>()
   return { ...actual, resolveVideoInfo: vi.fn() }
 })
-vi.mock('../src/vod-check', () => ({ isConfirmedVod: vi.fn() }))
+vi.mock('../src/vod-check', () => ({ checkVod: vi.fn() }))
 vi.mock('../src/live-relay', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/live-relay')>()
   return { ...actual, ensureLiveRelay: vi.fn() }
@@ -2123,7 +2123,7 @@ describe('placeholder playlist', () => {
       deliveryFallback: 'youtube',
     })
     resetPlaceholderForTests(true)
-    vi.mocked(isConfirmedVod).mockReset().mockResolvedValue(true)
+    vi.mocked(checkVod).mockReset().mockResolvedValue({ title: 'A title' })
   })
 
   afterEach(() => {
@@ -2142,7 +2142,7 @@ describe('placeholder playlist', () => {
       assert.equal(res.status, 302)
       assert.ok(!res.headers.get('location')?.startsWith('/placeholder/'))
     }
-    assert.equal(vi.mocked(isConfirmedVod).mock.calls.length, 0)
+    assert.equal(vi.mocked(checkVod).mock.calls.length, 0)
   })
 
   test('answers a slow VOD with a session and keeps the client on it', async () => {
@@ -2160,7 +2160,7 @@ describe('placeholder playlist', () => {
       'application/vnd.apple.mpegurl'
     )
     const body = await playlist.text()
-    assert.ok(body.includes('/placeholder/segments/ph0.ts'))
+    assert.ok(body.includes(location.replace('live.m3u8', 'seg0.ts')))
 
     resolution.reject(new Error('yt-dlp failed'))
     const again = await get('/video/abcdefghijk.mp4')
@@ -2186,12 +2186,20 @@ describe('placeholder playlist', () => {
     )
   })
 
-  test('serves only the generated segment names', async () => {
+  test('serves listed segments only, falling back to the common one', async () => {
+    vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
     const dir = placeholderMediaDir(config)
     fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(path.join(dir, 'ph59.ts'), 'segment')
-    assert.equal(await status('/placeholder/segments/ph59.ts'), 200)
-    assert.equal(await status('/placeholder/segments/ph60.ts'), 404)
+    fs.writeFileSync(path.join(dir, 'ph0.ts'), 'common segment')
+    const res = await get('/video/abcdefghijk.mp4')
+    const location = res.headers.get('location') ?? ''
+    const base = location.replace('live.m3u8', '')
+
+    // No real input for ffmpeg, so the render fails and the common segment is served.
+    assert.equal(await text(`${base}seg0.ts`), 'common segment')
+    assert.equal(await status(`${base}seg3.ts`), 404)
+    assert.equal(await status(`${base}title.txt`), 404)
+    assert.equal(await status('/placeholder/unknown/seg0.ts'), 404)
     assert.equal(await status('/placeholder/unknown/live.m3u8'), 404)
   })
 })

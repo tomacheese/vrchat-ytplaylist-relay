@@ -4,7 +4,11 @@ const TIMEOUT_MS = 3000
 
 /** The parts of an Innertube player response that tell a finished, fixed-length video from the rest. */
 interface PlayerResponse {
-  videoDetails?: { isLive?: unknown; lengthSeconds?: unknown }
+  videoDetails?: {
+    isLive?: unknown
+    lengthSeconds?: unknown
+    title?: unknown
+  }
   microformat?: {
     playerMicroformatRenderer?: {
       liveBroadcastDetails?: { isLiveNow?: unknown; endTimestamp?: unknown }
@@ -38,9 +42,11 @@ function isVodResponse(body: PlayerResponse): boolean {
 
 /**
  * Lightweight check (about 0.2 s, no cookies) used only to decide whether to serve the placeholder;
- * yt-dlp stays authoritative. Every failure means "undetermined", which is false.
+ * yt-dlp stays authoritative. Every failure means "undetermined", which is null like a non-VOD.
  */
-export async function isConfirmedVod(videoId: string): Promise<boolean> {
+export async function checkVod(
+  videoId: string
+): Promise<{ title: string } | null> {
   try {
     const res = await fetch(PLAYER_URL, {
       method: 'POST',
@@ -53,8 +59,12 @@ export async function isConfirmedVod(videoId: string): Promise<boolean> {
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     })
-    return res.ok && isVodResponse((await res.json()) as PlayerResponse)
+    if (!res.ok) return null
+    const body = (await res.json()) as PlayerResponse
+    if (!isVodResponse(body)) return null
+    const title = body.videoDetails?.title
+    return { title: typeof title === 'string' ? title : '' }
   } catch {
-    return false
+    return null
   }
 }

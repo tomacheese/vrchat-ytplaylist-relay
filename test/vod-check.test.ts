@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
-import { isConfirmedVod } from '../src/vod-check'
+import { checkVod } from '../src/vod-check'
 
 const ENDED = '2026-12-01T01:00:00+00:00'
 
@@ -11,7 +11,7 @@ function response(
   status = 'OK'
 ): Record<string, unknown> {
   return {
-    videoDetails: { lengthSeconds: '600', ...details },
+    videoDetails: { lengthSeconds: '600', title: 'A title', ...details },
     microformat: {
       playerMicroformatRenderer: { liveBroadcastDetails: broadcast },
     },
@@ -52,9 +52,9 @@ test.each([
       { isLiveNow: false, endTimestamp: ENDED }
     ),
   ],
-])('isConfirmedVod accepts %s', async (_name, body) => {
+])('checkVod accepts %s', async (_name, body) => {
   respond(body)
-  assert.equal(await isConfirmedVod('abcdefghijk'), true)
+  assert.deepEqual(await checkVod('abcdefghijk'), { title: 'A title' })
 })
 
 test.each([
@@ -90,17 +90,17 @@ test.each([
   ['missing videoDetails', { ...vod, videoDetails: undefined }],
   ['missing microformat', { ...vod, microformat: undefined }],
   ['missing playabilityStatus', { ...vod, playabilityStatus: undefined }],
-])('isConfirmedVod rejects %s', async (_name, body) => {
+])('checkVod rejects %s', async (_name, body) => {
   respond(body)
-  assert.equal(await isConfirmedVod('abcdefghijk'), false)
+  assert.equal(await checkVod('abcdefghijk'), null)
 })
 
-test('isConfirmedVod is false on an HTTP error or a failed request', async () => {
+test('checkVod is false on an HTTP error or a failed request', async () => {
   respond(vod, 429)
-  assert.equal(await isConfirmedVod('abcdefghijk'), false)
+  assert.equal(await checkVod('abcdefghijk'), null)
   vi.stubGlobal(
     'fetch',
     vi.fn(() => Promise.reject(new Error('timeout')))
   )
-  assert.equal(await isConfirmedVod('abcdefghijk'), false)
+  assert.equal(await checkVod('abcdefghijk'), null)
 })
