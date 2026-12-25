@@ -8,6 +8,7 @@ import { healthRouter } from './routes/health'
 import { liveRouter } from './routes/live'
 import { manifestRouter } from './routes/manifest'
 import { mediaRouter } from './routes/media'
+import { placeholderRouter } from './routes/placeholder'
 import { rootRouter } from './routes/root'
 import { videoRouter } from './routes/video'
 
@@ -36,9 +37,12 @@ export function createApp(config: AppConfig): Express {
       res.once('finish', () => {
         const route = routeTemplate(req)
         const isHealthCheck = req.method === 'GET' && route === '/health'
-        const isRelaySegmentRequest =
-          route === '/live/:videoId/:file' ||
-          route === '/:playlistId/:position/live/:file'
+        const isRelaySegmentRequest = [
+          '/live/:videoId/:file',
+          '/:playlistId/:position/live/:file',
+          '/placeholder/segments/:file',
+          '/placeholder/:sessionId/live.m3u8',
+        ].includes(route)
         const statusCode = res.statusCode
         if ((isHealthCheck || isRelaySegmentRequest) && statusCode < 400) return
 
@@ -86,6 +90,7 @@ export function createApp(config: AppConfig): Express {
   // and it would be permanently unreachable.
   app.use(manifestRouter(config))
   app.use(liveRouter(config))
+  app.use(placeholderRouter(config))
   app.use(videoRouter(config))
   app.use(mediaRouter(config))
 

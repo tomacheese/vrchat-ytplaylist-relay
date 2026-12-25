@@ -168,6 +168,15 @@ export async function resolveVideoInfo(
   }
 }
 
+/** Whether `resolveVideoInfo` would answer from its cache without running yt-dlp. */
+export function hasFreshResolution(
+  videoId: string,
+  cacheTtlMs: number
+): boolean {
+  const cached = resolveCache.get(videoId)
+  return cached !== undefined && Date.now() - cached.fetchedAt < cacheTtlMs
+}
+
 /** For tests: clears the cache. */
 export function clearResolveCache(): void {
   resolveCache.clear()

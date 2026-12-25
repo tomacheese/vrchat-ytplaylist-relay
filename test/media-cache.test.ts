@@ -80,6 +80,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     liveDelivery: 'redirect',
     deliveryFallback: 'youtube',
     vodBackgroundCache: true,
+    placeholderPlaylist: false,
     liveRelayOutDir: cacheDir ?? '',
     liveRelayIdleTtlMs: 5 * 60 * 1000,
     liveRelayMaxBytes: 10 * 1024 * 1024 * 1024,

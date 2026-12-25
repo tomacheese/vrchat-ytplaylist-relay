@@ -503,3 +503,20 @@ test('loadConfig defaults ytdlpCookiesTimeoutMs to 35000 and rejects values outs
     })
   }
 })
+
+test('loadConfig reads PLACEHOLDER_PLAYLIST as an opt-in boolean', () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-config-test-'))
+  const configPath = path.join(tempDir, 'none.json')
+
+  assert.equal(loadConfig({ configPath }).placeholderPlaylist, false)
+  for (const value of ['true', 'false']) {
+    vi.stubEnv('PLACEHOLDER_PLAYLIST', value)
+    assert.equal(
+      loadConfig({ configPath }).placeholderPlaylist,
+      value === 'true'
+    )
+  }
+  vi.stubEnv('PLACEHOLDER_PLAYLIST', 'yes')
+  assert.throws(() => loadConfig({ configPath }), /PLACEHOLDER_PLAYLIST/)
+  vi.unstubAllEnvs()
+})

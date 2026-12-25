@@ -363,6 +363,11 @@ export function getVodRelay(
   return { outDir: state.outDir, playlistFileName: PLAYLIST_FILE_NAME }
 }
 
+/** Video segment durations (s) of an existing VOD relay, in segment order. */
+export function getVodRelayDurations(videoId: string): number[] | null {
+  return vods.get(videoId)?.video.segments.map((s) => s.duration) ?? null
+}
+
 /** Updates the last access time of a videoId's VOD relay. */
 export function touchVodRelay(videoId: string): void {
   const state = vods.get(videoId)
