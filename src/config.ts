@@ -18,6 +18,8 @@ export interface AppConfig {
   ytdlpPotBaseUrl: string | null
   /** Netscape cookies file for yt-dlp; used only while it exists and is non-empty. */
   ytdlpCookiesFile: string | null
+  /** Upper bound (ms) for the yt-dlp run with cookies that follows a failed anonymous resolve or playlist fetch. */
+  ytdlpCookiesTimeoutMs: number
   /** Serve GET /:playlistId/manifest.json from the in-memory cache for this long (ms) without re-running yt-dlp. */
   manifestCacheTtlMs: number
   /** How long (ms) to wait after a failed manifest fetch before a public request may retry. */
@@ -281,6 +283,13 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     ),
     ytdlpPotBaseUrl: readPotBaseUrl(overrides),
     ytdlpCookiesFile: readCookiesFile(overrides),
+    ytdlpCookiesTimeoutMs: readInteger(
+      'YTDLP_COOKIES_TIMEOUT_MS',
+      overrides.ytdlpCookiesTimeoutMs ?? process.env.YTDLP_COOKIES_TIMEOUT_MS,
+      35_000,
+      1,
+      2_147_483_647
+    ),
     manifestCacheTtlMs: readInteger(
       'MANIFEST_CACHE_TTL_MS',
       overrides.manifestCacheTtlMs ?? process.env.MANIFEST_CACHE_TTL_MS,

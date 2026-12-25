@@ -41,6 +41,7 @@ function baseConfig(
     ytdlpTimeoutMs: 1000,
     ytdlpPotBaseUrl: null,
     ytdlpCookiesFile: null,
+    ytdlpCookiesTimeoutMs: 35_000,
     manifestCacheTtlMs: 60_000,
     manifestRetryDelayMs: 30_000,
     vodDelivery: 'redirect',
@@ -357,6 +358,7 @@ test('refreshPlaylist passes ytdlpCookiesFile from the config to yt-dlp', async 
     scriptPath,
     `#!/usr/bin/env node
 import fs from 'node:fs'
+if (!process.argv.includes('--cookies')) process.exit(1)
 fs.writeFileSync(${JSON.stringify(argvPath)}, JSON.stringify(process.argv.slice(2)))
 process.stdout.write(${JSON.stringify(JSON.stringify({ entries: [] }))})
 `

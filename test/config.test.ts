@@ -492,3 +492,14 @@ test('loadConfig rejects an invalid YTDLP_POT_BASE_URL', () => {
     }
   }
 })
+
+test('loadConfig defaults ytdlpCookiesTimeoutMs to 35000 and rejects values outside 1 to 2147483647', () => {
+  const configPath = path.join(os.tmpdir(), 'yrp-no-such-config.json')
+  assert.equal(loadConfig({ configPath }).ytdlpCookiesTimeoutMs, 35_000)
+  for (const ytdlpCookiesTimeoutMs of [0, 2_147_483_648]) {
+    assert.throws(() => loadConfig({ configPath, ytdlpCookiesTimeoutMs }), {
+      message:
+        'YTDLP_COOKIES_TIMEOUT_MS must be an integer between 1 and 2147483647',
+    })
+  }
+})

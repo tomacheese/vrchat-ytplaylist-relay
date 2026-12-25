@@ -370,6 +370,7 @@ function resolveFor(
     ytdlpPath: config.ytdlpPath,
     potBaseUrl: config.ytdlpPotBaseUrl,
     cookiesFile: config.ytdlpCookiesFile,
+    cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
     timeoutMs: config.ytdlpTimeoutMs,
     cacheTtlMs: bypassCache ? 0 : config.manifestCacheTtlMs,
   })

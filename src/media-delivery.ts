@@ -41,6 +41,7 @@ function resolveVideoInfoFor(
     ytdlpPath: config.ytdlpPath,
     potBaseUrl: config.ytdlpPotBaseUrl,
     cookiesFile: config.ytdlpCookiesFile,
+    cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
     timeoutMs: config.ytdlpTimeoutMs,
     cacheTtlMs: config.manifestCacheTtlMs,
   })

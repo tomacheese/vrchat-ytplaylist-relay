@@ -484,7 +484,7 @@ test('resolveVideoInfo does not flag hlsIsMaster when a muxed AVC1 variant is se
   assert.equal(info.hlsIsMaster, false)
 })
 
-test('resolveVideoInfo uses the no-cookie result when the cookie run has no HLS format', async () => {
+test('resolveVideoInfo uses the anonymous result without running yt-dlp with cookies', async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-live-resolve-'))
   const scriptPath = path.join(tmpDir, 'fake-ytdlp.mjs')
   const cookiesFile = path.join(tmpDir, 'cookies.txt')

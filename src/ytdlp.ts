@@ -25,10 +25,11 @@ export interface RunYtdlpOptions {
   /** Base URL of the bgutil PO Token provider; when set, yt-dlp is told to use it for PO Tokens. */
   potBaseUrl?: string | null
   /**
-   * Netscape cookies file passed as `--cookies` while it exists and is non-empty.
-   * If that run fails, the invocation is retried once without it.
+   * Netscape cookies file. While it exists and is non-empty, a failed run is retried once with `--cookies`.
    */
   cookiesFile?: string | null
+  /** Upper bound (ms) for the run with cookies; capped at `timeoutMs`, which applies when omitted. */
+  cookiesTimeoutMs?: number
 }
 
 interface SpawnResult {
@@ -334,16 +335,15 @@ function emptyDirectory(directory: string): void {
 }
 
 /**
- * Runs yt-dlp with the extractor args (player client selection, PO Token provider) and, while `options.cookiesFile` is a non-empty file, `--cookies`.
- * A failed run with cookies is retried once without them, so a stale cookie file does not turn a failing run into a new failure.
- * A successful run with cookies whose stdout `isUsable` rejects is also retried once without them; the retry's result is used only if `isUsable` accepts it, otherwise the cookie run's result stands.
+ * Runs yt-dlp with the extractor args (player client selection, PO Token provider) without cookies.
+ * If that fails and `options.cookiesFile` is a non-empty file, retries once with `--cookies`; the retry's outcome is final.
+ * A failed retry's error also carries the first run's stderr, so callers can still classify the anonymous failure.
  */
 async function runYtdlp(
   args: string[],
   options: RunYtdlpOptions,
   contextLabel: string,
-  outputLimit?: OutputLimit,
-  isUsable?: (stdout: string) => boolean
+  outputLimit?: OutputLimit
 ): Promise<SpawnResult> {
   // tv_samsung makes resolution slow enough to hit the timeout.
   // yt-dlp keeps only the last `youtube:` value, so all youtube args share one.
@@ -357,30 +357,24 @@ async function runYtdlp(
     youtubeArgs += ';fetch_pot=always'
   }
   extractorArgs.push('--extractor-args', youtubeArgs)
-  const plainArgs = [...extractorArgs, ...args]
-  const { cookiesFile } = options
-  if (!cookiesFile || !usesCookies(cookiesFile)) {
-    return spawnYtdlp(
-      plainArgs,
-      options,
-      contextLabel,
-      logger.newOperationId(),
-      outputLimit
-    )
-  }
-
-  const cookieOperationId = logger.newOperationId()
-  let cookieResult: SpawnResult
+  const operationId = logger.newOperationId()
   try {
-    cookieResult = await spawnYtdlp(
-      [...extractorArgs, '--cookies', cookiesFile, ...args],
+    return await spawnYtdlp(
+      [...extractorArgs, ...args],
       options,
       contextLabel,
-      cookieOperationId,
+      operationId,
       outputLimit
     )
   } catch (error) {
-    if (terminationSignal !== null) throw error
+    const { cookiesFile } = options
+    if (
+      terminationSignal !== null ||
+      !cookiesFile ||
+      !usesCookies(cookiesFile)
+    ) {
+      throw error
+    }
     const [targetType, targetId] = contextLabel.split(' ', 2)
     if (outputLimit) {
       try {
@@ -388,10 +382,10 @@ async function runYtdlp(
       } catch (cleanupError) {
         logger.error(
           'ytdlp.operation.failed',
-          'Failed to clear yt-dlp temporary output before the no-cookie retry',
+          'Failed to clear yt-dlp temporary output before the cookie retry',
           {
             operation: 'ytdlp.run',
-            operation_id: cookieOperationId,
+            operation_id: operationId,
             target_type: targetType,
             target_id: targetId,
             error: cleanupError,
@@ -402,50 +396,37 @@ async function runYtdlp(
     }
     logger.warn(
       'ytdlp.cookies.fallback',
-      'yt-dlp failed with cookies; retrying without cookies',
+      'yt-dlp failed without cookies; retrying with cookies',
       {
         operation: 'ytdlp.run',
-        operation_id: cookieOperationId,
+        operation_id: operationId,
         target_type: targetType,
         target_id: targetId,
         error,
       }
     )
-    return spawnYtdlp(
-      plainArgs,
-      options,
+    return await spawnYtdlp(
+      [...extractorArgs, '--cookies', cookiesFile, ...args],
+      {
+        ...options,
+        timeoutMs: Math.min(
+          options.cookiesTimeoutMs ?? options.timeoutMs,
+          options.timeoutMs
+        ),
+      },
       contextLabel,
       logger.newOperationId(),
       outputLimit
-    )
-  }
-
-  if (!isUsable || isUsable(cookieResult.stdout)) return cookieResult
-
-  const [targetType, targetId] = contextLabel.split(' ', 2)
-  logger.warn(
-    'ytdlp.cookies.fallback',
-    'yt-dlp output with cookies was unusable; retrying without cookies',
-    {
-      operation: 'ytdlp.run',
-      operation_id: cookieOperationId,
-      target_type: targetType,
-      target_id: targetId,
-      reason: 'unusable_output',
-    }
-  )
-  try {
-    const plainResult = await spawnYtdlp(
-      plainArgs,
-      options,
-      contextLabel,
-      logger.newOperationId(),
-      outputLimit
-    )
-    return isUsable(plainResult.stdout) ? plainResult : cookieResult
-  } catch (error) {
-    if (terminationSignal !== null) throw error
-    return cookieResult
+    ).catch((cookieError: unknown) => {
+      if (cookieError instanceof YtdlpError && error instanceof YtdlpError) {
+        throw new YtdlpError(
+          cookieError.message,
+          `${cookieError.stderr}\n${error.stderr}`,
+          cookieError.code
+        )
+      }
+      throw cookieError
+    })
   }
 }
 
@@ -499,31 +480,15 @@ export async function fetchPlaylistEntries(
  * Resolves a videoId with yt-dlp (`-j`, `--no-playlist`) and returns the parsed JSON (yt-dlp InfoExtractor output).
  * Interpreting `is_live` / `formats[]` is the caller's job (`live-resolve.ts`); this only runs
  * yt-dlp and parses the JSON (same separation of concerns as `fetchPlaylistEntries`).
- * `isUsable` judges the parsed JSON of a run that used cookies; if it returns false the resolve is retried once without cookies.
- * Output that does not parse is never retried.
  */
 export async function resolveVideoJson(
   videoId: string,
-  options: RunYtdlpOptions,
-  isUsable?: (json: unknown) => boolean
+  options: RunYtdlpOptions
 ): Promise<unknown> {
   const url = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`
   const args = ['-j', '--no-playlist', '--js-runtimes', 'deno', url]
 
-  const { stdout, stderr } = await runYtdlp(
-    args,
-    options,
-    `video ${videoId}`,
-    undefined,
-    isUsable &&
-      ((output) => {
-        try {
-          return isUsable(JSON.parse(output))
-        } catch {
-          return true
-        }
-      })
-  )
+  const { stdout, stderr } = await runYtdlp(args, options, `video ${videoId}`)
 
   try {
     return JSON.parse(stdout) as unknown

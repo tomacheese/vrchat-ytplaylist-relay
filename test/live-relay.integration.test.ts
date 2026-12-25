@@ -40,6 +40,7 @@ test.skipIf(!shouldRun)(
       ytdlpTimeoutMs: 60_000,
       ytdlpPotBaseUrl: null,
       ytdlpCookiesFile: null,
+      ytdlpCookiesTimeoutMs: 35_000,
       manifestCacheTtlMs: 300_000,
       manifestRetryDelayMs: 30_000,
       vodDelivery: 'redirect',
