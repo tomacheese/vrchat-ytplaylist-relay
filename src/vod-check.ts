@@ -2,31 +2,37 @@ const PLAYER_URL = 'https://www.youtube.com/youtubei/v1/player'
 const CLIENT_VERSION = '2.20261201.00.00'
 const TIMEOUT_MS = 3000
 
-/** The parts of an Innertube player response that tell a plain VOD from live / upcoming / archive. */
+/** The parts of an Innertube player response that tell a finished, fixed-length video from the rest. */
 interface PlayerResponse {
-  videoDetails?: { isLive?: unknown; isLiveContent?: unknown }
+  videoDetails?: { isLive?: unknown; lengthSeconds?: unknown }
   microformat?: {
-    playerMicroformatRenderer?: { liveBroadcastDetails?: unknown }
+    playerMicroformatRenderer?: {
+      liveBroadcastDetails?: { isLiveNow?: unknown; endTimestamp?: unknown }
+    }
   }
-  playabilityStatus?: { status?: unknown; liveStreamability?: unknown }
+  playabilityStatus?: { status?: unknown }
 }
 
 /**
- * True only when the response positively identifies a plain VOD. `status` need not be `OK`: an old
- * client version can yield `UNPLAYABLE` while `videoDetails` is still valid.
+ * True only when the response positively identifies a fixed-length video, including ended premieres
+ * and stream archives. `isLiveContent` is not used because it differs between those two. `status` need
+ * not be `OK`: an old client version can yield `UNPLAYABLE` while `videoDetails` is still valid.
  */
 function isVodResponse(body: PlayerResponse): boolean {
   const details = body.videoDetails
   const microformat = body.microformat?.playerMicroformatRenderer
-  const playability = body.playabilityStatus
+  const broadcast = microformat?.liveBroadcastDetails
+  const status = body.playabilityStatus?.status
   return (
-    details?.isLiveContent === false &&
+    details !== undefined &&
     details.isLive !== true &&
+    Number(details.lengthSeconds) > 0 &&
     microformat !== undefined &&
-    microformat.liveBroadcastDetails === undefined &&
-    typeof playability?.status === 'string' &&
-    playability.status !== 'LIVE_STREAM_OFFLINE' &&
-    playability.liveStreamability === undefined
+    (broadcast === undefined ||
+      (broadcast.isLiveNow !== true &&
+        typeof broadcast.endTimestamp === 'string')) &&
+    typeof status === 'string' &&
+    status !== 'LIVE_STREAM_OFFLINE'
   )
 }
 
