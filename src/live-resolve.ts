@@ -1,7 +1,12 @@
 import { logger } from './logger'
 import { promoteResolve, withResolveSlot } from './resolve-queue'
 import type { RunYtdlpOptions } from './ytdlp'
-import { isPermanentVideoError, resolveVideoJson } from './ytdlp'
+import {
+  YtdlpError,
+  isBotDetectionError,
+  isPermanentVideoError,
+  resolveVideoJson,
+} from './ytdlp'
 
 /** Minimal info extracted from `yt-dlp -j` needed to choose the delivery method. */
 export interface ResolvedVideoInfo {
@@ -38,9 +43,17 @@ interface InFlight {
   interest: (() => boolean)[]
 }
 const inFlightResolutions = new Map<string, InFlight>()
-/** Videos yt-dlp reported as gone, so requests for them don't occupy resolution slots. */
-const permanentFailures = new Map<string, { until: number; error: unknown }>()
-const PERMANENT_FAILURE_TTL_MS = 10 * 60 * 1000
+/** Failures that running yt-dlp again soon would repeat, so requests get them without a slot. */
+const heldFailures = new Map<string, { until: number; error: unknown }>()
+const PERMANENT_FAILURE_HOLD_MS = 10 * 60 * 1000
+const TEMPORARY_FAILURE_HOLD_MS = 3 * 60 * 1000
+
+/** How long `error` is answered again instead of running yt-dlp; 0 to run it for the next request. */
+function failureHoldMs(error: unknown): number {
+  if (isPermanentVideoError(error)) return PERMANENT_FAILURE_HOLD_MS
+  const timedOut = error instanceof YtdlpError && error.code === 'ETIMEDOUT'
+  return timedOut || isBotDetectionError(error) ? TEMPORARY_FAILURE_HOLD_MS : 0
+}
 
 /** Only the fields of the `yt-dlp -j` JSON needed to detect live. */
 interface YtdlpVideoJson {
@@ -144,8 +157,9 @@ function extractHlsMasterManifestUrl(
  * manifest URL. Called wherever the live flag or the HLS manifest is needed.
  *
  * Repeated calls for one videoId within `cacheTtlMs` run yt-dlp once. If yt-dlp fails, the error
- * propagates and nothing is cached, so a transient error doesn't keep returning 502 for long. Only a
- * removed or private video is remembered for 10 minutes and fails without running yt-dlp.
+ * propagates and nothing is cached, so a transient error doesn't keep returning 502 for long. The
+ * exceptions fail again without running yt-dlp: a removed or private video for 10 minutes, a bot
+ * check or a timeout for 3.
  *
  * At most `maxConcurrent` runs happen at once; further calls wait. Pass `background` when no viewer
  * is waiting for the result, and `wanted` when the caller can stop waiting: a queued run that no
@@ -165,8 +179,8 @@ export async function resolveVideoInfo(
     return cached.info
   }
 
-  const gone = permanentFailures.get(videoId)
-  if (gone && Date.now() < gone.until) throw gone.error
+  const held = heldFailures.get(videoId)
+  if (held && Date.now() < held.until) throw held.error
 
   const { maxConcurrent: limit, background = false } = options
   const wanted = options.wanted ?? (() => true)
@@ -210,9 +224,9 @@ export async function resolveVideoInfo(
   try {
     return await promise
   } catch (error) {
-    if (isPermanentVideoError(error)) {
-      const until = Date.now() + PERMANENT_FAILURE_TTL_MS
-      permanentFailures.set(videoId, { until, error })
+    const holdMs = failureHoldMs(error)
+    if (holdMs > 0) {
+      heldFailures.set(videoId, { until: Date.now() + holdMs, error })
     }
     throw error
   } finally {
@@ -235,5 +249,5 @@ export function hasFreshResolution(
 export function clearResolveCache(): void {
   resolveCache.clear()
   inFlightResolutions.clear()
-  permanentFailures.clear()
+  heldFailures.clear()
 }

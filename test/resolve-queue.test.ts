@@ -98,17 +98,41 @@ describe('yt-dlp resolution slots', () => {
 })
 
 describe('failed resolutions', () => {
-  test.each([
-    ['a removed video', 'ERROR: Video unavailable', 1],
-    ['a rate limit', 'Video unavailable. Please try again later', 2],
-    ['a bot check', "Sign in to confirm you're not a bot", 2],
-  ])('runs yt-dlp for %s as often as needed', async (_name, stderr, runs) => {
+  const failing = (stderr: string, code?: string): void => {
     vi.mocked(resolveVideoJson)
       .mockReset()
-      .mockRejectedValue(new YtdlpError('yt-dlp failed', stderr))
-    await assert.rejects(resolve('gone'), /^YtdlpError: yt-dlp failed$/)
-    await assert.rejects(resolve('gone'), /^YtdlpError: yt-dlp failed$/)
-    assert.equal(vi.mocked(resolveVideoJson).mock.calls.length, runs)
+      .mockRejectedValue(new YtdlpError('yt-dlp failed', stderr, code))
+  }
+  const fail = (): Promise<void> =>
+    assert.rejects(resolve('failed'), /^YtdlpError: yt-dlp failed$/)
+  const runs = (): number => vi.mocked(resolveVideoJson).mock.calls.length
+  const minutes = (n: number): number => n * 60 * 1000
+
+  test.each([
+    ['a removed video', 'ERROR: Video unavailable', undefined, 10],
+    ['a bot check', "Sign in to confirm you're not a bot", undefined, 3],
+    ['a timeout', '', 'ETIMEDOUT', 3],
+  ])('holds %s before running yt-dlp again', async (_name, stderr, code, m) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    failing(stderr, code)
+    await fail()
+    vi.setSystemTime(Date.now() + minutes(m) - 1)
+    await fail()
+    assert.equal(runs(), 1)
+    vi.setSystemTime(Date.now() + 1)
+    await fail()
+    assert.equal(runs(), 2)
+    vi.useRealTimers()
+  })
+
+  test.each([
+    ['a rate limit', 'Video unavailable. Please try again later'],
+    ['any other failure', 'HTTP Error 500'],
+  ])('runs yt-dlp again at once after %s', async (_name, stderr) => {
+    failing(stderr)
+    await fail()
+    await fail()
+    assert.equal(runs(), 2)
   })
 })
 
