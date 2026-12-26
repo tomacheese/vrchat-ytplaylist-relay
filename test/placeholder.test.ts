@@ -639,3 +639,30 @@ describe('placeholder media', () => {
     fs.rmSync(dir, { recursive: true, force: true })
   })
 })
+
+test('logs what the four playback measurements need', async () => {
+  const output = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+  const resolution = deferred()
+  const id = await choosePlaceholder(
+    config,
+    'abcdefghijk',
+    'a',
+    resolution.promise
+  )
+  assert.ok(id)
+  resolution.resolve({ ...muxed, durationSeconds: 15.2 })
+  await vi.advanceTimersByTimeAsync(0)
+  assert.ok(playlist(id).includes('ENDLIST'))
+  playlist(id)
+
+  const records = output.mock.calls.map(
+    ([line]) => JSON.parse(line as string) as Record<string, unknown>
+  )
+  output.mockRestore()
+  const of = (event: string): Record<string, unknown>[] =>
+    records.filter((record) => record.event === `placeholder.session.${event}`)
+  assert.equal(of('created')[0].session_id, id)
+  assert.equal(of('ready')[0].video_duration_seconds, 15.2)
+  assert.equal(typeof of('ready')[0].content_seconds, 'number')
+  assert.equal(of('content_listed').length, 1)
+})

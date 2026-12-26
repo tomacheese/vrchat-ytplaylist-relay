@@ -17,6 +17,8 @@ export interface ResolvedVideoInfo {
    * into MPEG-TS per segment with ffmpeg (`vod-relay.ts`).
    */
   hlsIsMaster: boolean
+  /** Length of the video as yt-dlp reports it; absent for live streams. */
+  durationSeconds?: number
 }
 
 /** Cache entry for `resolveVideoInfo`. */
@@ -36,6 +38,7 @@ const inFlightResolutions = new Map<string, Promise<ResolvedVideoInfo>>()
 interface YtdlpVideoJson {
   is_live?: unknown
   formats?: unknown
+  duration?: unknown
 }
 
 /**
@@ -169,6 +172,9 @@ export async function resolveVideoInfo(
       isLive,
       hlsMasterManifestUrl: hls.url,
       hlsIsMaster: hls.isMaster,
+      ...(typeof raw.duration === 'number' && {
+        durationSeconds: raw.duration,
+      }),
     }
     resolveCache.set(videoId, { info, fetchedAt: Date.now() })
     return info

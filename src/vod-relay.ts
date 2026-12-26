@@ -507,6 +507,10 @@ export async function ensureVodRelay(
     operation: 'relay.vod.preparation',
     operation_id: operationId,
     segment_count: state.video.segments.length,
+    content_seconds:
+      Math.round(
+        state.video.segments.reduce((sum, s) => sum + s.duration, 0) * 1000
+      ) / 1000,
     duration_ms: Math.round(performance.now() - startedAt),
   })
   return { outDir, playlistFileName: PLAYLIST_FILE_NAME }

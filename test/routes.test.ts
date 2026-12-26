@@ -368,6 +368,20 @@ test('GET /:playlistId/:position/live/:file returns 404 when the live-relay file
   }
 })
 
+test('a failed relay request logs which video it was for', async () => {
+  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  try {
+    const res = await fetch(`${baseUrl}/live/abcdefghijk/other.ts`)
+    assert.equal(res.status, 404)
+    const record = output.mock.calls
+      .map(([line]) => parseLogRecord(line as string))
+      .find((entry) => entry.event === 'http.request.completed')
+    assert.equal(record?.video_id, 'abcdefghijk')
+  } finally {
+    output.mockRestore()
+  }
+})
+
 // Dummy videoId in the real YouTube videoId format (11 characters). Not part of any Playlist; used only by tests
 // for the direct-videoId endpoints (GET /video/:videoId, GET /video/:videoId.mp4).
 const DIRECT_VIDEO_ID = 'dQw4w9WgXcQ'

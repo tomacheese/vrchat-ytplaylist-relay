@@ -65,6 +65,7 @@ export interface Disconnect {
 }
 
 interface Session {
+  id: string
   videoId: string
   title: string
   createdAt: number
@@ -85,6 +86,8 @@ interface Session {
   lastClip: string | null
   /** Segment files by index. */
   segments: Map<number, Promise<string>>
+  /** True once a playlist with the real content has been served. */
+  contentListed: boolean
   /** null while pending. `lines` are the real content's playlist lines, or null on failure. */
   outcome: { at: number; lines: string[] | null } | null
 }
@@ -273,12 +276,35 @@ function writeTitle(config: AppConfig, sessionId: string, title: string): void {
   }
 }
 
+/** Progress segments listed so far; frozen once the session settles. */
+function progressCount({ outcome, createdAt, notice }: Session): number {
+  const elapsed = (outcome?.at ?? Date.now()) - createdAt
+  return Math.min(
+    Math.floor(elapsed / (SEGMENT_SECONDS * 1000)) + AHEAD_SEGMENTS,
+    // Room for the notice within the generated audio.
+    notice ? SEGMENT_COUNT - NOTICE_SEGMENTS : SEGMENT_COUNT
+  )
+}
+
+function contentSeconds(lines: string[]): number {
+  let total = 0
+  for (const line of lines) {
+    if (line.startsWith('#EXTINF:')) total += Number.parseFloat(line.slice(8))
+  }
+  return Math.round(total * 1000) / 1000
+}
+
 /** Settles a pending session once; later results are ignored. */
-function settle(session: Session, lines: string[] | null): void {
+function settle(
+  session: Session,
+  lines: string[] | null,
+  videoDurationSeconds?: number
+): void {
   if (session.outcome !== null) return
   session.outcome = { at: Date.now(), lines }
   const fields = {
     video_id: session.videoId,
+    session_id: session.id,
     duration_ms: Date.now() - session.createdAt,
   }
   if (session.notice) {
@@ -294,11 +320,12 @@ function settle(session: Session, lines: string[] | null): void {
       fields
     )
   } else {
-    logger.info(
-      'placeholder.session.ready',
-      'Placeholder session ready',
-      fields
-    )
+    logger.info('placeholder.session.ready', 'Placeholder session ready', {
+      ...fields,
+      placeholder_seconds: progressCount(session) * SEGMENT_SECONDS,
+      content_seconds: contentSeconds(lines),
+      video_duration_seconds: videoDurationSeconds,
+    })
   }
 }
 
@@ -480,7 +507,8 @@ async function fill(
     const url = info.isLive ? null : info.hlsMasterManifestUrl
     settle(
       session,
-      url === null ? null : await contentLines(config, videoId, info, url)
+      url === null ? null : await contentLines(config, videoId, info, url),
+      info.durationSeconds
     )
   } catch (error) {
     logger.error(
@@ -569,6 +597,7 @@ function openSession(
   const id = randomUUID()
   const now = Date.now()
   const session: Session = {
+    id,
     videoId,
     title,
     createdAt: now,
@@ -581,12 +610,14 @@ function openSession(
     clips: new Map(),
     lastClip: null,
     segments: new Map(),
+    contentListed: false,
     outcome: null,
   }
   sessions.set(id, session)
   writeTitle(config, id, title)
   logger.info('placeholder.session.created', 'Placeholder session created', {
     video_id: videoId,
+    session_id: id,
   })
   void fill(config, session, resolution)
   // Encoded ahead of the first segment request.
@@ -671,20 +702,26 @@ export async function choosePlaceholder(
   return id
 }
 
-/** Progress segments listed so far; frozen once the session settles. */
-function progressCount({ outcome, createdAt, notice }: Session): number {
-  const elapsed = (outcome?.at ?? Date.now()) - createdAt
-  return Math.min(
-    Math.floor(elapsed / (SEGMENT_SECONDS * 1000)) + AHEAD_SEGMENTS,
-    // Room for the notice within the generated audio.
-    notice ? SEGMENT_COUNT - NOTICE_SEGMENTS : SEGMENT_COUNT
-  )
-}
-
 /** All placeholder segments listed: the progress ones, then the notice. */
 function publishedCount(session: Session): number {
   const notice = session.notice ? NOTICE_SEGMENTS : 0
   return progressCount(session) + notice
+}
+
+/** When a player first got the real content, which it cannot play before. */
+function logContentListed(session: Session, readyAt: number): void {
+  if (session.contentListed) return
+  session.contentListed = true
+  logger.info(
+    'placeholder.session.content_listed',
+    'Placeholder session served its content',
+    {
+      video_id: session.videoId,
+      session_id: session.id,
+      duration_ms: Date.now() - session.createdAt,
+      since_ready_ms: Date.now() - readyAt,
+    }
+  )
 }
 
 /**
@@ -707,6 +744,9 @@ export function sessionPlaylist(
     return {
       redirectTo: switchesByItself(config) ? `/video/${session.videoId}` : null,
     }
+  }
+  if (!notice && outcome !== null && outcome.lines !== null) {
+    logContentListed(session, outcome.at)
   }
   return [
     '#EXTM3U',

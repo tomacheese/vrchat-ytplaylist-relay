@@ -251,12 +251,16 @@ export function resolveAndServe(
       const startedAt = performance.now()
       let mode: DeliveryMechanism = config.vodDelivery
       let isLive: boolean | undefined
+      let videoDurationSeconds: number | undefined
+      let sessionId: string | undefined
       res.once('finish', () => {
         const fields = {
           video_id: videoId,
           mode,
           is_live: isLive,
           status_code: res.statusCode,
+          session_id: sessionId,
+          video_duration_seconds: videoDurationSeconds,
           duration_ms: Math.round(performance.now() - startedAt),
         }
         if (res.statusCode >= 500) {
@@ -279,9 +283,10 @@ export function resolveAndServe(
       const clientIp = res.req.ip ?? ''
       // Before the cached file: a download finishing mid-session must not switch a captured player.
       if (placeholder) {
-        const sessionId = capturedSession(config, videoId, clientIp)
-        if (sessionId !== null) {
-          redirectToSession(res, sessionId)
+        const captured = capturedSession(config, videoId, clientIp)
+        if (captured !== null) {
+          sessionId = captured
+          redirectToSession(res, captured)
           return
         }
       }
@@ -320,9 +325,10 @@ export function resolveAndServe(
       // null: already answered with a placeholder session.
       const pending: Promise<ResolvedVideoInfo | null> = placeholder
         ? choosePlaceholder(config, videoId, clientIp, resolution).then(
-            (sessionId) => {
-              if (sessionId === null) return resolution
-              redirectToSession(res, sessionId)
+            (id) => {
+              if (id === null) return resolution
+              sessionId = id
+              redirectToSession(res, id)
               return null
             }
           )
@@ -332,6 +338,7 @@ export function resolveAndServe(
         .then((info) => {
           if (info === null) return
           isLive = info.isLive
+          videoDurationSeconds = info.durationSeconds
           mode = info.isLive ? config.liveDelivery : config.vodDelivery
 
           switch (mode) {
