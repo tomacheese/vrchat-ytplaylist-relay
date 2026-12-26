@@ -13,9 +13,9 @@ export function healthRouter(config: AppConfig): Router {
 
     for (const entry of config.playlists) {
       const state = loadSlotState(config.dataDir, entry.playlistId)
-      // trackCount is not persisted to disk, so read it from the memory cache (0 if absent).
+      // 0 until the Playlist has been fetched once.
       const trackCount =
-        peekCachedManifest(entry.playlistId)?.tracks.length ?? 0
+        peekCachedManifest(config, entry.playlistId)?.tracks.length ?? 0
 
       if (!state) {
         playlists[entry.playlistId] = {

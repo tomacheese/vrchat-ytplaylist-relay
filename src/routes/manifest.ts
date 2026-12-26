@@ -6,8 +6,8 @@ import { getManifestForClient } from '../refresh'
 /**
  * GET /{playlistId}/manifest.json
  *
- * The backend does not persist Playlist contents to disk. On each client request it checks the TTL cache
- * and, if expired, fetches the YouTube Playlist with yt-dlp before responding (see {@link getManifestForClient}).
+ * Answers from the cached Manifest and refreshes it in the background once expired; only the first
+ * fetch of a Playlist blocks the response (see {@link getManifestForClient}).
  */
 export function manifestRouter(config: AppConfig): Router {
   const router = Router()

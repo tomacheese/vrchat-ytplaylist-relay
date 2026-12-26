@@ -46,6 +46,32 @@ function unlinkIfExists(filePath: string): void {
   }
 }
 
+function manifestPath(dataDir: string, playlistId: string): string {
+  return path.join(playlistDir(dataDir, playlistId), 'manifest.json')
+}
+
+/**
+ * Loads the last fetched Manifest, which lets a restarted server answer before yt-dlp has run again.
+ * @returns null if none has been saved
+ */
+export function loadManifest(
+  dataDir: string,
+  playlistId: string
+): Manifest | null {
+  const file = manifestPath(dataDir, playlistId)
+  return fs.existsSync(file)
+    ? (JSON.parse(fs.readFileSync(file, 'utf8')) as Manifest)
+    : null
+}
+
+/** Persists the Manifest atomically. */
+export function persistManifest(dataDir: string, manifest: Manifest): void {
+  writeFileAtomic(
+    manifestPath(dataDir, manifest.playlistId),
+    JSON.stringify(manifest)
+  )
+}
+
 /**
  * Runs `fn` while holding a per-Playlist lock file shared by every process using `dataDir`,
  * so a load → modify → persist cycle of the Position Pool state cannot interleave with another process.

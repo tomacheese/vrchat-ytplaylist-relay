@@ -7,7 +7,9 @@ import { prefetchAll } from './media-cache'
 import {
   buildManifest,
   listKnownPlaylistIds,
+  loadManifest,
   loadSlotState,
+  persistManifest,
   persistSlotState,
   recordFailure,
   withSlotStateLock,
@@ -35,14 +37,27 @@ let activeRelayWarmups = 0
  */
 const inFlightRefreshes = new Map<string, Promise<RefreshResult>>()
 
-/** Most recently fetched Manifest per playlistId. Playlist data is kept only here in memory, never persisted to disk. */
+/** Most recently fetched Manifest per playlistId, also saved to disk to survive restarts. */
 interface CacheEntry {
   manifest: Manifest
   fetchedAt: number
 }
 
-/** In-memory Manifest cache; cleared on process restart. */
+/** In-memory Manifest cache; refilled from disk after a restart. */
 const manifestCache = new Map<string, CacheEntry>()
+
+function cachedEntry(
+  config: AppConfig,
+  playlistId: string
+): CacheEntry | undefined {
+  const entry = manifestCache.get(playlistId)
+  if (entry) return entry
+  const manifest = loadManifest(config.dataDir, playlistId)
+  if (!manifest) return undefined
+  const restored = { manifest, fetchedAt: manifest.updatedAt }
+  manifestCache.set(playlistId, restored)
+  return restored
+}
 
 const recentFailures = new Map<string, { retryAt: number; error: string }>()
 const recentFailureLimit = 256
@@ -196,6 +211,7 @@ function runRefresh(
                 now
               )
               persistSlotState(config.dataDir, built.state)
+              persistManifest(config.dataDir, built.manifest)
               return built
             }
           )
@@ -342,13 +358,12 @@ export async function refreshAll(
 }
 
 /**
- * Returns the Manifest for a client's `GET /:playlistId/manifest.json`.
+ * Returns the Manifest for a client's request (`manifest.json`, `random`).
  *
- * - If the memory cache is within TTL, returns it without running yt-dlp.
- * - If expired or missing, runs yt-dlp to fetch a fresh Manifest.
- * - If yt-dlp fails and a previous cache entry exists, returns it as stale
- *   (so the World can keep "the current Playlist" even when a Manifest fetch fails).
- *   If there has never been a cache entry, returns manifest: null (the caller should respond 503).
+ * - A cached Manifest is returned at once. Past its TTL, yt-dlp also runs in the background and the
+ *   result applies to later requests; a failure leaves the cached one in place.
+ * - Without any cached Manifest, waits for yt-dlp. On failure returns manifest: null (the caller
+ *   should respond 503).
  *
  * @param playlistId must already be verified against config.playlists by the caller
  */
@@ -356,7 +371,7 @@ export async function getManifestForClient(
   config: AppConfig,
   playlistId: string
 ): Promise<{ manifest: Manifest | null; error?: string }> {
-  const cached = manifestCache.get(playlistId)
+  const cached = cachedEntry(config, playlistId)
   if (cached && Date.now() - cached.fetchedAt < config.manifestCacheTtlMs) {
     return { manifest: cached.manifest }
   }
@@ -367,22 +382,23 @@ export async function getManifestForClient(
     return { manifest: cached?.manifest ?? null, error: failure.error }
   }
 
-  const result = await refreshPlaylist(config, playlistId)
-  if (result.ok) {
-    // manifestCache should already be updated when refreshPlaylist succeeds.
-    const fresh = manifestCache.get(playlistId)
-    return { manifest: fresh?.manifest ?? null }
+  const refresh = refreshPlaylist(config, playlistId)
+  if (cached) {
+    void refresh.then((result) => {
+      if (result.ok) return
+      logger.warn(
+        'playlist.refresh.cache_served',
+        'Serving stale cached manifest after refresh failed',
+        { playlist_id: playlistId, stale: true, refresh_error: result.error }
+      )
+    })
+    return { manifest: cached.manifest }
   }
 
-  if (cached) {
-    logger.warn(
-      'playlist.refresh.cache_served',
-      'Serving stale cached manifest after refresh failed',
-      { playlist_id: playlistId, stale: true, refresh_error: result.error }
-    )
-    return { manifest: cached.manifest, error: result.error }
-  }
-  return { manifest: null, error: result.error }
+  const result = await refresh
+  return result.ok
+    ? { manifest: manifestCache.get(playlistId)?.manifest ?? null }
+    : { manifest: null, error: result.error }
 }
 
 /**
@@ -429,8 +445,16 @@ export async function resolveVideoIdForPosition(
 }
 
 /** Peeks at the cached Manifest without running yt-dlp (for `/health` trackCount). */
-export function peekCachedManifest(playlistId: string): Manifest | null {
-  return manifestCache.get(playlistId)?.manifest ?? null
+export function peekCachedManifest(
+  config: AppConfig,
+  playlistId: string
+): Manifest | null {
+  return cachedEntry(config, playlistId)?.manifest ?? null
+}
+
+/** For tests: drops the memory cache, as a restart would. */
+export function resetManifestCacheForTests(): void {
+  manifestCache.clear()
 }
 
 /** For tests: seeds the memory cache with a Manifest directly, bypassing yt-dlp. */

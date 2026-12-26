@@ -88,7 +88,7 @@ The manifest format is as follows. `tracks` is the current order on YouTube, but
 }
 ```
 
-Playlist data is fetched with yt-dlp on request and held in memory only for `MANIFEST_CACHE_TTL_MS`. The Playlist order and titles are not stored on disk. `data/` stores each Playlist's position mapping, generation, refresh state, and so on (`slots.json`), plus video data for the selected delivery mode.
+Playlist data is fetched with yt-dlp on request and is fresh for `MANIFEST_CACHE_TTL_MS`. After that, the manifest and random endpoints still answer at once with the previous data and refresh it in the background, so changes show from a later request. Only a Playlist that has never been fetched makes the request wait. `data/` stores each Playlist's position mapping, generation, refresh state, and so on (`slots.json`), the last fetched manifest including order and titles (`manifest.json`), plus video data for the selected delivery mode. Keep `DATA_DIR` on a persistent volume so that both survive a container recreation.
 
 If the first fetch fails and no manifest exists yet, `503` is returned. If a previously fetched manifest exists, it is still returned while refresh is failing. The random endpoint follows the same rules, and returns `404` when the Playlist has no tracks. If a position has not been assigned yet, the video endpoint refreshes the manifest and tries to resolve it.
 
