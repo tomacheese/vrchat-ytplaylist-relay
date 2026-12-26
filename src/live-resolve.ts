@@ -1,7 +1,7 @@
 import { logger } from './logger'
 import { promoteResolve, withResolveSlot } from './resolve-queue'
 import type { RunYtdlpOptions } from './ytdlp'
-import { resolveVideoJson } from './ytdlp'
+import { isPermanentVideoError, resolveVideoJson } from './ytdlp'
 
 /** Minimal info extracted from `yt-dlp -j` needed to choose the delivery method. */
 export interface ResolvedVideoInfo {
@@ -33,6 +33,9 @@ interface CacheEntry {
  */
 const resolveCache = new Map<string, CacheEntry>()
 const inFlightResolutions = new Map<string, Promise<ResolvedVideoInfo>>()
+/** Videos yt-dlp reported as gone, so requests for them don't occupy resolution slots. */
+const permanentFailures = new Map<string, { until: number; error: unknown }>()
+const PERMANENT_FAILURE_TTL_MS = 10 * 60 * 1000
 
 /** Only the fields of the `yt-dlp -j` JSON needed to detect live. */
 interface YtdlpVideoJson {
@@ -136,7 +139,8 @@ function extractHlsMasterManifestUrl(
  * manifest URL. Called wherever the live flag or the HLS manifest is needed.
  *
  * Repeated calls for one videoId within `cacheTtlMs` run yt-dlp once. If yt-dlp fails, the error
- * propagates and nothing is cached, so a transient error doesn't keep returning 502 for long.
+ * propagates and nothing is cached, so a transient error doesn't keep returning 502 for long. Only a
+ * removed or private video is remembered for 10 minutes and fails without running yt-dlp.
  *
  * At most `maxConcurrent` runs happen at once; further calls wait. Pass `background` when no viewer
  * is waiting for the result.
@@ -153,6 +157,9 @@ export async function resolveVideoInfo(
   if (cached && Date.now() - cached.fetchedAt < options.cacheTtlMs) {
     return cached.info
   }
+
+  const gone = permanentFailures.get(videoId)
+  if (gone && Date.now() < gone.until) throw gone.error
 
   const { maxConcurrent: limit, background = false } = options
   const inFlight = inFlightResolutions.get(videoId)
@@ -182,6 +189,12 @@ export async function resolveVideoInfo(
   inFlightResolutions.set(videoId, promise)
   try {
     return await promise
+  } catch (error) {
+    if (isPermanentVideoError(error)) {
+      const until = Date.now() + PERMANENT_FAILURE_TTL_MS
+      permanentFailures.set(videoId, { until, error })
+    }
+    throw error
   } finally {
     if (inFlightResolutions.get(videoId) === promise) {
       inFlightResolutions.delete(videoId)
@@ -202,4 +215,5 @@ export function hasFreshResolution(
 export function clearResolveCache(): void {
   resolveCache.clear()
   inFlightResolutions.clear()
+  permanentFailures.clear()
 }

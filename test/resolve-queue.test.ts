@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import { beforeEach, describe, test, vi } from 'vitest'
 import { clearResolveCache, resolveVideoInfo } from '../src/live-resolve'
-import { resolveVideoJson } from '../src/ytdlp'
+import { YtdlpError, resolveVideoJson } from '../src/ytdlp'
 
-vi.mock('../src/ytdlp', () => ({ resolveVideoJson: vi.fn() }))
+vi.mock('../src/ytdlp', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/ytdlp')>()),
+  resolveVideoJson: vi.fn(),
+}))
 
 /** The yt-dlp runs in progress, by videoId, in start order. */
 const running = new Map<string, PromiseWithResolvers<unknown>>()
@@ -90,5 +93,20 @@ describe('yt-dlp resolution slots', () => {
     assert.deepEqual(started(), ['a', 'w'])
     await finish('w')
     assert.deepEqual(await viewer, await warmup)
+  })
+})
+
+describe('failed resolutions', () => {
+  test.each([
+    ['a removed video', 'ERROR: Video unavailable', 1],
+    ['a rate limit', 'Video unavailable. Please try again later', 2],
+    ['a bot check', "Sign in to confirm you're not a bot", 2],
+  ])('runs yt-dlp for %s as often as needed', async (_name, stderr, runs) => {
+    vi.mocked(resolveVideoJson)
+      .mockReset()
+      .mockRejectedValue(new YtdlpError('yt-dlp failed', stderr))
+    await assert.rejects(resolve('gone'), /^YtdlpError: yt-dlp failed$/)
+    await assert.rejects(resolve('gone'), /^YtdlpError: yt-dlp failed$/)
+    assert.equal(vi.mocked(resolveVideoJson).mock.calls.length, runs)
   })
 })
