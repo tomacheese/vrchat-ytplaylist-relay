@@ -60,8 +60,10 @@ const ELAPSED_STEP_SECONDS = 10
 /** Where the segment muxer starts the common segments' timestamps. */
 const MEDIA_START_SECONDS = 1.4
 
-/** What `sessionPlaylist` answers once a disconnected client must be given an error. */
-export const DISCONNECT = Symbol('disconnect')
+/** A session that is over for its client: redirect it there, or answer with an error when `null`. */
+export interface Disconnect {
+  redirectTo: string | null
+}
 
 interface Session {
   videoId: string
@@ -121,6 +123,14 @@ function runFfmpeg(
 
 function sessionDir(config: AppConfig, sessionId: string): string {
   return path.join(placeholderMediaDir(config), sessionId)
+}
+
+/**
+ * Whether the player can be redirected out of a session. It can only follow into a live HLS playlist:
+ * `redirect` delivery answers with a YouTube page, and a VOD entered this way loses its beginning.
+ */
+function switchesByItself(config: AppConfig, notice: Notice): boolean {
+  return notice === 'live' && config.liveDelivery !== 'redirect'
 }
 
 function noticeClip(config: AppConfig, notice: Notice): string {
@@ -193,7 +203,11 @@ export async function generatePlaceholderMedia(
       // Over the plain background: the common art already carries the loading heading.
       const art = path.join(dir, 'common.ppm')
       await runFfmpeg(
-        clipArgs(art, noticeFilter(notice), noticeClip(config, notice)),
+        clipArgs(
+          art,
+          noticeFilter(notice, switchesByItself(config, notice)),
+          noticeClip(config, notice)
+        ),
         PENDING_LIMIT_MS
       )
     }
@@ -677,12 +691,13 @@ function publishedCount(session: Session): number {
 /**
  * The session's playlist: append-only placeholder, then the real content and `ENDLIST` once settled.
  * A session with a notice has no `ENDLIST`: a player would take that as the end of the video and move
- * on. It turns into `disconnect` instead, which also releases the client from the session.
+ * on. It turns into a `Disconnect` instead, which also releases the client from the session.
  */
 export function sessionPlaylist(
+  config: AppConfig,
   sessionId: string,
   ip: string
-): string | typeof DISCONNECT | null {
+): string | Disconnect | null {
   const session = sessions.get(sessionId)
   if (!session) return null
   expirePending(session)
@@ -694,7 +709,11 @@ export function sessionPlaylist(
     Date.now() - outcome.at >= NOTICE_HOLD_MS
   ) {
     session.members.delete(ip)
-    return DISCONNECT
+    return {
+      redirectTo: switchesByItself(config, notice)
+        ? `/video/${session.videoId}`
+        : null,
+    }
   }
   return [
     '#EXTM3U',

@@ -139,13 +139,22 @@ export const NOTICE_TEXT: Record<Notice, string> = {
   switch: '読み込み方法を切り替えるため、一度切断します',
 }
 
-/** The notice screen shown before the disconnect, drawn over the plain background. */
-export function noticeFilter(notice: Notice): string {
+/**
+ * The notice screen drawn over the plain background.
+ * @param automatic - The player moves on by itself, so the viewer is not asked to reconnect
+ */
+export function noticeFilter(notice: Notice, automatic: boolean): string {
+  const [heading, hint] = automatic
+    ? [
+        'ライブ配信のため、再生方法を切り替えます',
+        '自動で切り替わります。そのままお待ちください',
+      ]
+    : [NOTICE_TEXT[notice], '接続し直すと視聴できます']
   return [
     drawText(
       340,
       {
-        text: `'${NOTICE_TEXT[notice]}'`,
+        text: `'${heading}'`,
         fontsize: 36,
         fontcolor: '0xE6EDF3',
         x: CENTERED,
@@ -153,7 +162,7 @@ export function noticeFilter(notice: Notice): string {
       'Bold'
     ),
     drawText(400, {
-      text: "'接続し直すと視聴できます'",
+      text: `'${hint}'`,
       fontsize: 26,
       fontcolor: '0xC9D1D9',
       x: CENTERED,

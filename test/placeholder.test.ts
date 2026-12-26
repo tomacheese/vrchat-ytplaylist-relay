@@ -10,7 +10,6 @@ import type { ResolvedVideoInfo } from '../src/live-resolve'
 import { triggerBackgroundDownload } from '../src/media-cache'
 import {
   capturedSession,
-  DISCONNECT,
   choosePlaceholder,
   generatePlaceholderMedia,
   recentlyFailed,
@@ -71,7 +70,7 @@ async function create(
 }
 
 function playlist(id: string): string {
-  const text = sessionPlaylist(id, 'a')
+  const text = sessionPlaylist(config, id, 'a')
   assert.ok(typeof text === 'string')
   return text
 }
@@ -276,7 +275,7 @@ describe('which requests get a session', () => {
     await vi.advanceTimersByTimeAsync(5000)
     const retry = await create('abcdefghijk', 'a')
     assert.notEqual(retry, failed)
-    assert.equal(sessionPlaylist(failed, 'a'), null)
+    assert.equal(sessionPlaylist(config, failed, 'a'), null)
     assert.equal(recentlyFailed(config, 'abcdefghijk'), false)
     assert.equal(capturedSession(config, 'abcdefghijk', 'a'), retry)
   })
@@ -287,10 +286,10 @@ describe('which requests get a session', () => {
     resolution.reject(new Error('x'))
     await vi.advanceTimersByTimeAsync(59_999)
     capturedSession(config, 'other', 'a')
-    assert.ok(sessionPlaylist(id, 'a'))
+    assert.ok(sessionPlaylist(config, id, 'a'))
     await vi.advanceTimersByTimeAsync(60_000)
     capturedSession(config, 'other', 'a')
-    assert.equal(sessionPlaylist(id, 'a'), null)
+    assert.equal(sessionPlaylist(config, id, 'a'), null)
   })
 
   test('starts the background download for a non-live result', async () => {
@@ -376,7 +375,7 @@ describe('a video check slower than 1 s', () => {
       await vi.advanceTimersByTimeAsync(17_999)
       assert.equal(playlist(id), ending)
       await vi.advanceTimersByTimeAsync(1)
-      assert.equal(sessionPlaylist(id, 'a'), DISCONNECT)
+      assert.deepEqual(sessionPlaylist(config, id, 'a'), { redirectTo: null })
     }
   )
 
@@ -387,12 +386,30 @@ describe('a video check slower than 1 s', () => {
     await vi.advanceTimersByTimeAsync(18_000)
     // Still on the session until it has been given the error.
     assert.equal(capturedSession(config, ID, 'a'), id)
-    assert.equal(sessionPlaylist(id, 'a'), DISCONNECT)
+    assert.deepEqual(sessionPlaylist(config, id, 'a'), { redirectTo: null })
     assert.equal(capturedSession(config, ID, 'a'), null)
     assert.equal(recentlyFailed(config, ID), false)
     vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
     assert.equal(await request('a'), null)
   })
+
+  test.each([
+    ['live', 'live' as const, `/video/${ID}`],
+    ['undetermined', null, null],
+  ])(
+    'with a live relay delivery, a %s answer redirects only a live stream',
+    async (_name, verdict, redirectTo) => {
+      config.liveDelivery = 'relay'
+      const check = slowCheck()
+      const id = await provisional()
+      check.resolve(verdict)
+      await vi.advanceTimersByTimeAsync(18_000)
+      assert.deepEqual(sessionPlaylist(config, id, 'a'), { redirectTo })
+      // The redirected player leaves the session, or it would be sent straight back.
+      assert.equal(capturedSession(config, ID, 'a'), null)
+      config.liveDelivery = 'redirect'
+    }
+  )
 
   test('gives no session when a quick answer says live', async () => {
     vi.mocked(checkVod).mockResolvedValue('live')
@@ -404,7 +421,7 @@ describe('a video check slower than 1 s', () => {
     const id = await create(ID, 'a', resolution.promise)
     resolution.resolve({ ...muxed, isLive: true })
     await vi.advanceTimersByTimeAsync(18_000)
-    assert.equal(sessionPlaylist(id, 'a'), DISCONNECT)
+    assert.deepEqual(sessionPlaylist(config, id, 'a'), { redirectTo: null })
   })
 
   test('keeps content that yt-dlp resolved before the answer', async () => {

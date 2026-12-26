@@ -2228,6 +2228,29 @@ describe('placeholder playlist', () => {
     )
   })
 
+  test('a live stream with a live relay delivery is redirected without reconnecting', async () => {
+    config.liveDelivery = 'relay'
+    vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
+    const check = Promise.withResolvers<'live'>()
+    vi.mocked(checkVod).mockReturnValue(check.promise)
+    const res = await get('/video/abcdefghijk.mp4')
+    const location = res.headers.get('location') ?? ''
+
+    check.resolve('live')
+    await new Promise((resolve) => setImmediate(resolve))
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() + 18_000)
+    const switched = await get(location)
+    vi.useRealTimers()
+    assert.equal(switched.status, 302)
+    assert.equal(switched.headers.get('location'), '/video/abcdefghijk')
+
+    vi.mocked(resolveVideoInfo).mockResolvedValue({ ...vodInfo, isLive: true })
+    const live = await get('/video/abcdefghijk')
+    assert.equal(live.headers.get('location'), vodInfo.hlsMasterManifestUrl)
+    config.liveDelivery = 'redirect'
+  })
+
   test('serves listed segments only, falling back to the common one', async () => {
     vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
     const dir = placeholderMediaDir(config)
@@ -2242,6 +2265,7 @@ describe('placeholder playlist', () => {
     assert.equal(await status(`${base}seg3.ts`), 404)
     assert.equal(await status(`${base}title.txt`), 404)
     assert.equal(await status('/placeholder/unknown/seg0.ts'), 404)
-    assert.equal(await status('/placeholder/unknown/live.m3u8'), 404)
+    // A redirected player keeps polling, and 404 would make it loop.
+    assert.equal(await status('/placeholder/unknown/live.m3u8'), 410)
   })
 })

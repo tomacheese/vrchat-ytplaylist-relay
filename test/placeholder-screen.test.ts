@@ -5,6 +5,7 @@ import { drawArt } from '../src/placeholder-art'
 import { logger } from '../src/logger'
 import {
   artFilter,
+  noticeFilter,
   screenDetail,
   screenTitle,
   sessionFilter,
@@ -224,4 +225,10 @@ test('while the video is being checked the line says so', () => {
     }).detail,
     '動画を確認しています'
   )
+})
+
+test('asks to reconnect only when the player will not switch by itself', () => {
+  assert.ok(noticeFilter('live', false).includes('接続し直すと視聴できます'))
+  assert.ok(noticeFilter('live', true).includes('自動で切り替わります'))
+  assert.ok(!noticeFilter('live', true).includes('接続し直す'))
 })
