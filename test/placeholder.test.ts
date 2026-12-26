@@ -130,7 +130,6 @@ describe('session states', () => {
           '#EXT-X-DISCONTINUITY',
           '#EXTINF:5.000,',
           '/live/abcdefghijk/seg0.ts',
-          '#EXT-X-DISCONTINUITY',
           '#EXTINF:4.500,',
           '/live/abcdefghijk/seg1.ts',
           '#EXT-X-ENDLIST',

@@ -507,8 +507,8 @@ async function contentLines(
     throw new Error('segment exceeds the target duration')
   }
   return segments.flatMap((s, i) => [
-    // Muxed segments are independent files; a YouTube variant is continuous after the first.
-    ...(i === 0 || info.hlsIsMaster ? ['#EXT-X-DISCONTINUITY'] : []),
+    // Both muxed segments and a YouTube variant are continuous after the first.
+    ...(i === 0 ? ['#EXT-X-DISCONTINUITY'] : []),
     `#EXTINF:${s.duration.toFixed(3)},`,
     s.uri,
   ])
