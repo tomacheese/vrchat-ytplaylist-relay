@@ -352,6 +352,17 @@ function removeSession(config: AppConfig, id: string): void {
     })
 }
 
+/** Makes room at the session cap. A session with a notice may still be redirecting a viewer, so it stays. */
+function removeOldestFailure(config: AppConfig): boolean {
+  for (const [id, { outcome, notice }] of sessions) {
+    if (!notice && outcome?.lines === null) {
+      removeSession(config, id)
+      return true
+    }
+  }
+  return false
+}
+
 /** Fails overdue pending sessions and removes idle settled ones. */
 function sweep(config: AppConfig): void {
   const retention = Math.max(config.liveRelayIdleTtlMs, MIN_RETENTION_MS)
@@ -593,7 +604,14 @@ function openSession(
   resolution: Promise<ResolvedVideoInfo>,
   checking = false
 ): string | null {
-  if (sessions.size >= MAX_SESSIONS) return null
+  if (sessions.size >= MAX_SESSIONS && !removeOldestFailure(config)) {
+    logger.warn(
+      'placeholder.session.limit_reached',
+      'No placeholder session is free; taking the normal path',
+      { video_id: videoId }
+    )
+    return null
+  }
   const id = randomUUID()
   const now = Date.now()
   const session: Session = {
@@ -672,8 +690,6 @@ export async function choosePlaceholder(
     removeOldFailures(config, videoId)
     return openSession(config, videoId, ip, failed.title, resolution)
   }
-  if (sessions.size >= MAX_SESSIONS) return null
-
   const check = checkVod(videoId)
   let timer: NodeJS.Timeout | undefined
   const slow = new Promise<'slow'>((resolve) => {

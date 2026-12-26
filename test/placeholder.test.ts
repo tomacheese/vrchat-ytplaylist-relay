@@ -666,3 +666,19 @@ test('logs what the four playback measurements need', async () => {
   assert.equal(typeof of('ready')[0].content_seconds, 'number')
   assert.equal(of('content_listed').length, 1)
 })
+
+test('at the session cap, a failed session makes room for a new video', async () => {
+  vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
+  const first = deferred()
+  const open_ = (videoId: string, resolution = deferred().promise) =>
+    choosePlaceholder(config, videoId, 'a', resolution)
+  const failed = await open_('video0', first.promise)
+  assert.ok(failed)
+  for (let i = 1; i < 20; i++) assert.ok(await open_(`video${String(i)}`))
+  assert.equal(await open_('full'), null)
+
+  first.reject(new Error('yt-dlp failed'))
+  await vi.advanceTimersByTimeAsync(0)
+  assert.ok(await open_('next'))
+  assert.equal(sessionPlaylist(config, failed, 'a'), null)
+})
