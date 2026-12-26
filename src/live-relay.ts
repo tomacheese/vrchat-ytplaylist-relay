@@ -298,6 +298,11 @@ export function resetLiveRelaySweepForTests(): void {
   orphanCleanup = null
 }
 
+/** Whether this process has a relay, live or VOD, for the video. */
+export function hasRelay(videoId: string): boolean {
+  return relays.has(videoId) || getVodRelay(videoId) !== null
+}
+
 /** Call when a relay file (live or VOD) is served. */
 export function touchLiveRelay(videoId: string): void {
   touchVodRelay(videoId)

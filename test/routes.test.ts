@@ -2286,3 +2286,16 @@ describe('placeholder playlist', () => {
     assert.equal(await status('/placeholder/unknown/live.m3u8'), 410)
   })
 })
+
+test('a relay request without a relay rebuilds it before answering', async () => {
+  const videoId = 'rebuild0001'
+  vi.mocked(ensureLiveRelay).mockImplementation(() => {
+    const dir = liveRelayDirFor(config, videoId)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'live.m3u8'), '#EXTM3U\n')
+    return Promise.resolve({ outDir: dir, playlistFileName: 'live.m3u8' })
+  })
+  const res = await fetch(`${baseUrl}/live/${videoId}/live.m3u8`)
+  assert.equal(res.status, 200)
+  assert.equal(vi.mocked(ensureLiveRelay).mock.calls[0][1], videoId)
+})

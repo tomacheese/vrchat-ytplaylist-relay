@@ -152,6 +152,8 @@ VOD `proxy` and the background cache download video data to the server and serve
 
 At most `YTDLP_MAX_CONCURRENT_RESOLVES` (default `3`) yt-dlp video resolutions run at once, the cookie retry included in the same slot. Further requests wait for a slot, in order and without a deadline or a queue limit. The warm-up of long videos after a Playlist refresh runs one at a time and only while no other resolution is running or waiting. Playlist listing and video downloads are not counted.
 
+A restart or container recreation does not end playback of relayed content: the next request for a relayed playlist or VOD segment resolves the video again and rebuilds the relay, which can stall the player for as long as a resolution takes. The same happens after `LIVE_RELAY_IDLE_TTL_MS` of inactivity. Placeholder sessions are not kept: one that was still resolving, or that had redirected a player to a live stream, answers `410`, and the URL has to be loaded again.
+
 ## Placeholder playlist
 
 VRChat gives up resolving a video URL after about 20 seconds. With `PLACEHOLDER_PLAYLIST=true` and `VOD_DELIVERY=relay`, a `.mp4` (or `/video/:videoId`) request that would wait for resolution is answered at once with a `302` to a live HLS playlist: a silent progress screen first (title, three steps, the current retrieval stage), then the real content appended after `EXT-X-DISCONTINUITY` and closed with `EXT-X-ENDLIST`. It is off by default. The playback in the real VRChat client has not been verified.
