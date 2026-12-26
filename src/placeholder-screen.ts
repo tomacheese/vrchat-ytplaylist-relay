@@ -131,25 +131,17 @@ function footer(): string {
   })
 }
 
-/** Why a provisional session is disconnected. */
-export type Notice = 'live' | 'switch'
-
-export const NOTICE_TEXT: Record<Notice, string> = {
-  live: 'ライブ配信のため、一度切断します',
-  switch: '読み込み方法を切り替えるため、一度切断します',
-}
-
 /**
- * The notice screen drawn over the plain background.
+ * The notice screen shown when a session turns out to be a live stream, over the plain background.
  * @param automatic - The player moves on by itself, so the viewer is not asked to reconnect
  */
-export function noticeFilter(notice: Notice, automatic: boolean): string {
+export function noticeFilter(automatic: boolean): string {
   const [heading, hint] = automatic
     ? [
         'ライブ配信のため、再生方法を切り替えます',
         '自動で切り替わります。そのままお待ちください',
       ]
-    : [NOTICE_TEXT[notice], '接続し直すと視聴できます']
+    : ['ライブ配信のため、一度切断します', '接続し直すと視聴できます']
   return [
     drawText(
       340,

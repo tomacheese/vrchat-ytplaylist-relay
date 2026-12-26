@@ -228,7 +228,7 @@ test('while the video is being checked the line says so', () => {
 })
 
 test('asks to reconnect only when the player will not switch by itself', () => {
-  assert.ok(noticeFilter('live', false).includes('接続し直すと視聴できます'))
-  assert.ok(noticeFilter('live', true).includes('自動で切り替わります'))
-  assert.ok(!noticeFilter('live', true).includes('接続し直す'))
+  assert.ok(noticeFilter(false).includes('接続し直すと視聴できます'))
+  assert.ok(noticeFilter(true).includes('自動で切り替わります'))
+  assert.ok(!noticeFilter(true).includes('接続し直す'))
 })

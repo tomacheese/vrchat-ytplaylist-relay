@@ -200,7 +200,7 @@ describe('session states', () => {
 })
 
 describe('which requests get a session', () => {
-  test('none when the media is not ready, the result is cached, or the check is negative', async () => {
+  test('none when the media is not ready, the result is cached, or the check says live', async () => {
     const pending = deferred().promise
     resetPlaceholderForTests(false)
     assert.equal(await choosePlaceholder(config, 'v', 'a', pending), null)
@@ -208,7 +208,7 @@ describe('which requests get a session', () => {
     vi.mocked(hasFreshResolution).mockReturnValue(true)
     assert.equal(await choosePlaceholder(config, 'v', 'a', pending), null)
     vi.mocked(hasFreshResolution).mockReturnValue(false)
-    vi.mocked(checkVod).mockResolvedValue(null)
+    vi.mocked(checkVod).mockResolvedValue('live')
     assert.equal(await choosePlaceholder(config, 'v', 'a', pending), null)
   })
 
@@ -350,34 +350,28 @@ describe('a video check slower than 1 s', () => {
     assert.equal(await request('b'), id)
   })
 
-  test.each([
-    ['live', 'live' as const, 'live'],
-    ['undetermined', null, 'switch'],
-  ])(
-    'on a %s answer lists the notice segments, then disconnects',
-    async (_name, verdict, notice) => {
-      const check = slowCheck()
-      const id = await provisional()
-      const before = count(playlist(id))
-      check.resolve(verdict)
-      await vi.advanceTimersByTimeAsync(0)
+  test('on a live answer lists the notice segments, then disconnects', async () => {
+    const check = slowCheck()
+    const id = await provisional()
+    const before = count(playlist(id))
+    check.resolve('live')
+    await vi.advanceTimersByTimeAsync(0)
 
-      const ending = playlist(id)
-      assert.equal(count(ending), before + 2)
-      assert.ok(!ending.includes('ENDLIST'))
-      // The inert ffmpeg never finishes, so only the command is inspected.
-      void sessionSegment(config, id, before)
-      await vi.advanceTimersByTimeAsync(0)
-      const { spawn } = await import('node:child_process')
-      const inputs = (vi.mocked(spawn).mock.calls.at(-1)?.[1] ?? []) as string[]
-      assert.ok(inputs.some((a) => a.endsWith(`notice-${notice}.ts`)))
+    const ending = playlist(id)
+    assert.equal(count(ending), before + 2)
+    assert.ok(!ending.includes('ENDLIST'))
+    // The inert ffmpeg never finishes, so only the command is inspected.
+    void sessionSegment(config, id, before)
+    await vi.advanceTimersByTimeAsync(0)
+    const { spawn } = await import('node:child_process')
+    const inputs = (vi.mocked(spawn).mock.calls.at(-1)?.[1] ?? []) as string[]
+    assert.ok(inputs.some((a) => a.endsWith('notice.ts')))
 
-      await vi.advanceTimersByTimeAsync(17_999)
-      assert.equal(playlist(id), ending)
-      await vi.advanceTimersByTimeAsync(1)
-      assert.deepEqual(sessionPlaylist(config, id, 'a'), { redirectTo: null })
-    }
-  )
+    await vi.advanceTimersByTimeAsync(17_999)
+    assert.equal(playlist(id), ending)
+    await vi.advanceTimersByTimeAsync(1)
+    assert.deepEqual(sessionPlaylist(config, id, 'a'), { redirectTo: null })
+  })
 
   test('sends the next request after the error straight to the normal flow', async () => {
     const check = slowCheck()
@@ -393,21 +387,69 @@ describe('a video check slower than 1 s', () => {
     assert.equal(await request('a'), null)
   })
 
-  test.each([
-    ['live', 'live' as const, `/video/${ID}`],
-    ['undetermined', null, null],
-  ])(
-    'with a live relay delivery, a %s answer redirects only a live stream',
-    async (_name, verdict, redirectTo) => {
-      config.liveDelivery = 'relay'
-      const check = slowCheck()
-      const id = await provisional()
-      check.resolve(verdict)
-      await vi.advanceTimersByTimeAsync(18_000)
-      assert.deepEqual(sessionPlaylist(config, id, 'a'), { redirectTo })
-      // The redirected player leaves the session, or it would be sent straight back.
-      assert.equal(capturedSession(config, ID, 'a'), null)
-      config.liveDelivery = 'redirect'
+  test('with a live relay delivery, redirects a live stream', async () => {
+    config.liveDelivery = 'relay'
+    const check = slowCheck()
+    const id = await provisional()
+    check.resolve('live')
+    await vi.advanceTimersByTimeAsync(18_000)
+    assert.deepEqual(sessionPlaylist(config, id, 'a'), {
+      redirectTo: `/video/${ID}`,
+    })
+    // The redirected player leaves the session, or it would be sent straight back.
+    assert.equal(capturedSession(config, ID, 'a'), null)
+    config.liveDelivery = 'redirect'
+  })
+
+  describe.each(['at once', 'after 1 s'])(
+    'an undetermined answer %s',
+    (when) => {
+      /** A session whose check has answered that it cannot tell. */
+      async function undetermined(
+        resolution: Promise<ResolvedVideoInfo>
+      ): Promise<string> {
+        if (when === 'at once') {
+          vi.mocked(checkVod).mockResolvedValue(null)
+          const id = await request('a', resolution)
+          assert.ok(id)
+          return id
+        }
+        const check = slowCheck()
+        const id = await provisional(resolution)
+        check.resolve(null)
+        await vi.advanceTimersByTimeAsync(0)
+        return id
+      }
+
+      test('keeps the session until yt-dlp confirms a VOD', async () => {
+        const resolution = deferred()
+        const id = await undetermined(resolution.promise)
+        assert.ok(!playlist(id).includes('ENDLIST'))
+        resolution.resolve(muxed)
+        await vi.advanceTimersByTimeAsync(0)
+        assert.ok(playlist(id).includes('/live/abcdefghijk/seg0.ts'))
+        assert.ok(playlist(id).endsWith('#EXT-X-ENDLIST\n'))
+      })
+
+      test('disconnects with the notice when yt-dlp finds a live stream', async () => {
+        const resolution = deferred()
+        const id = await undetermined(resolution.promise)
+        const before = count(playlist(id))
+        resolution.resolve({ ...muxed, isLive: true })
+        await vi.advanceTimersByTimeAsync(0)
+        assert.equal(count(playlist(id)), before + 2)
+        await vi.advanceTimersByTimeAsync(18_000)
+        assert.deepEqual(sessionPlaylist(config, id, 'a'), { redirectTo: null })
+      })
+
+      test('fails the session when the resolution fails', async () => {
+        const resolution = deferred()
+        const id = await undetermined(resolution.promise)
+        resolution.reject(new Error('yt-dlp failed'))
+        await vi.advanceTimersByTimeAsync(0)
+        assert.ok(playlist(id).endsWith('#EXT-X-ENDLIST\n'))
+        assert.equal(recentlyFailed(config, ID), true)
+      })
     }
   )
 

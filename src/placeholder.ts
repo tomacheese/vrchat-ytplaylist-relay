@@ -12,12 +12,11 @@ import { drawArt } from './placeholder-art'
 import {
   artFilter,
   noticeFilter,
-  NOTICE_TEXT,
   screenTitle,
   sessionFilter,
   STEPS,
 } from './placeholder-screen'
-import type { Notice, Phase } from './placeholder-screen'
+import type { Phase } from './placeholder-screen'
 import { getResolveProgress } from './resolve-progress'
 import { checkVod } from './vod-check'
 import type { Verdict } from './vod-check'
@@ -77,7 +76,7 @@ interface Session {
   /** True when the video turned out not to belong on the placeholder, so later requests skip it. */
   rejected: boolean
   /** Set when the session ends with a notice and an error instead of `ENDLIST`. */
-  notice: Notice | null
+  notice: boolean
   /** True once yt-dlp has answered. */
   preparing: boolean
   /** Encoded two-second pictures by what they show; failed ones are removed so they are retried. */
@@ -129,12 +128,12 @@ function sessionDir(config: AppConfig, sessionId: string): string {
  * Whether the player can be redirected out of a session. It can only follow into a live HLS playlist:
  * `redirect` delivery answers with a YouTube page, and a VOD entered this way loses its beginning.
  */
-function switchesByItself(config: AppConfig, notice: Notice): boolean {
-  return notice === 'live' && config.liveDelivery !== 'redirect'
+function switchesByItself(config: AppConfig): boolean {
+  return config.liveDelivery !== 'redirect'
 }
 
-function noticeClip(config: AppConfig, notice: Notice): string {
-  return path.resolve(placeholderMediaDir(config), `notice-${notice}.ts`)
+function noticeClip(config: AppConfig): string {
+  return path.resolve(placeholderMediaDir(config), 'notice.ts')
 }
 
 /** Encoder options of one two-second picture, shared by the progress and notice screens. */
@@ -199,18 +198,15 @@ export async function generatePlaceholderMedia(
       await generateArt(dir, phase)
     }
     const common = await generateArt(dir, null)
-    for (const notice of Object.keys(NOTICE_TEXT) as Notice[]) {
-      // Over the plain background: the common art already carries the loading heading.
-      const art = path.join(dir, 'common.ppm')
-      await runFfmpeg(
-        clipArgs(
-          art,
-          noticeFilter(notice, switchesByItself(config, notice)),
-          noticeClip(config, notice)
-        ),
-        PENDING_LIMIT_MS
-      )
-    }
+    // Over the plain background: the common art already carries the loading heading.
+    await runFfmpeg(
+      clipArgs(
+        path.join(dir, 'common.ppm'),
+        noticeFilter(switchesByItself(config)),
+        noticeClip(config)
+      ),
+      PENDING_LIMIT_MS
+    )
     const args = [
       // A still picture: 10 fps keeps generation and rendering cheap.
       '-loop',
@@ -285,11 +281,11 @@ function settle(session: Session, lines: string[] | null): void {
     video_id: session.videoId,
     duration_ms: Date.now() - session.createdAt,
   }
-  if (session.notice !== null) {
+  if (session.notice) {
     logger.info(
       'placeholder.session.disconnecting',
       'Placeholder session ends with a notice',
-      { ...fields, reason: session.notice }
+      fields
     )
   } else if (lines === null) {
     logger.warn(
@@ -307,9 +303,9 @@ function settle(session: Session, lines: string[] | null): void {
 }
 
 /** Marks the video as not belonging on the placeholder; a session still pending gets the notice. */
-function reject(session: Session, notice: Notice): void {
+function reject(session: Session): void {
   session.rejected = true
-  if (session.outcome === null) session.notice = notice
+  if (session.outcome === null) session.notice = true
 }
 
 function expirePending(session: Session): void {
@@ -354,7 +350,7 @@ export function capturedSession(
   sweep(config)
   for (const [id, session] of sessions) {
     const { outcome } = session
-    const window = session.notice === null ? CAPTURE_MS : NOTICE_CAPTURE_MS
+    const window = session.notice ? NOTICE_CAPTURE_MS : CAPTURE_MS
     if (
       session.videoId === videoId &&
       session.members.has(ip) &&
@@ -480,7 +476,7 @@ async function fill(
       triggerBackgroundDownload(config, videoId)
     }
     // A live stream goes to its own delivery on the next request, not to another placeholder.
-    if (info.isLive) reject(session, 'live')
+    if (info.isLive) reject(session)
     const url = info.isLive ? null : info.hlsMasterManifestUrl
     settle(
       session,
@@ -580,7 +576,7 @@ function openSession(
     members: new Set([ip]),
     checking,
     rejected: false,
-    notice: null,
+    notice: false,
     preparing: false,
     clips: new Map(),
     lastClip: null,
@@ -598,17 +594,20 @@ function openSession(
   return id
 }
 
-/** Confirms a provisional session, or ends it when the video turns out not to be a VOD. */
+/**
+ * Confirms a provisional session, or ends it for a live stream. An undetermined answer leaves it to
+ * yt-dlp.
+ */
 function confirmSession(
   config: AppConfig,
   sessionId: string,
   video: Verdict
 ): void {
   const session = sessions.get(sessionId)
-  if (!session) return
-  if (video === null || video === 'live') {
+  if (!session || video === null) return
+  if (video === 'live') {
     // A resolution that has already settled the session keeps its result.
-    reject(session, video === 'live' ? 'live' : 'switch')
+    reject(session)
     settle(session, null)
     return
   }
@@ -619,9 +618,9 @@ function confirmSession(
 
 /**
  * Decides whether a request that would wait for `resolution` gets a placeholder session instead.
- * Returns the session ID, or null for the normal flow. A resolution that settles first wins. When the
- * video check takes longer than `CHECK_WAIT_MS`, a provisional session starts and the check decides
- * later whether it continues. A video whose last session failed gets a new one at once.
+ * Returns the session ID, or null for the normal flow. A resolution that settles first wins, and so
+ * does a check that says live. A check that is undetermined, or takes longer than `CHECK_WAIT_MS`,
+ * starts a provisional session. A video whose last session failed gets a new one at once.
  */
 export async function choosePlaceholder(
   config: AppConfig,
@@ -650,17 +649,17 @@ export async function choosePlaceholder(
     timer = setTimeout(resolve, CHECK_WAIT_MS, 'slow')
   })
   const first = await Promise.race([
-    resolution.then(() => null).catch(() => null),
+    resolution.then(() => 'resolved' as const).catch(() => 'resolved' as const),
     check,
     slow,
   ])
   clearTimeout(timer)
-  if (first === null || first === 'live') return null
+  if (first === 'resolved' || first === 'live') return null
   // Concurrent requests may have created sessions while this one waited.
   const joined = joinPending(videoId, ip)
   if (joined !== null) return joined
   if (isRejected(videoId)) return null
-  if (first !== 'slow') {
+  if (first !== 'slow' && first !== null) {
     return openSession(config, videoId, ip, first.title, resolution)
   }
   const id = openSession(config, videoId, ip, '', resolution, true)
@@ -678,13 +677,13 @@ function progressCount({ outcome, createdAt, notice }: Session): number {
   return Math.min(
     Math.floor(elapsed / (SEGMENT_SECONDS * 1000)) + AHEAD_SEGMENTS,
     // Room for the notice within the generated audio.
-    notice === null ? SEGMENT_COUNT : SEGMENT_COUNT - NOTICE_SEGMENTS
+    notice ? SEGMENT_COUNT - NOTICE_SEGMENTS : SEGMENT_COUNT
   )
 }
 
 /** All placeholder segments listed: the progress ones, then the notice. */
 function publishedCount(session: Session): number {
-  const notice = session.notice === null ? 0 : NOTICE_SEGMENTS
+  const notice = session.notice ? NOTICE_SEGMENTS : 0
   return progressCount(session) + notice
 }
 
@@ -703,16 +702,10 @@ export function sessionPlaylist(
   expirePending(session)
   session.lastAccessedAt = Date.now()
   const { outcome, notice } = session
-  if (
-    notice !== null &&
-    outcome !== null &&
-    Date.now() - outcome.at >= NOTICE_HOLD_MS
-  ) {
+  if (notice && outcome !== null && Date.now() - outcome.at >= NOTICE_HOLD_MS) {
     session.members.delete(ip)
     return {
-      redirectTo: switchesByItself(config, notice)
-        ? `/video/${session.videoId}`
-        : null,
+      redirectTo: switchesByItself(config) ? `/video/${session.videoId}` : null,
     }
   }
   return [
@@ -725,7 +718,7 @@ export function sessionPlaylist(
       `#EXTINF:${SEGMENT_SECONDS.toFixed(3)},`,
       `/placeholder/${sessionId}/seg${String(i)}.ts`,
     ]).flat(),
-    ...(outcome === null || notice !== null
+    ...(outcome === null || notice
       ? []
       : [...(outcome.lines ?? []), '#EXT-X-ENDLIST']),
     '',
@@ -812,8 +805,8 @@ export async function sessionSegment(
     let segment = session.segments.get(index)
     if (!segment) {
       const clip =
-        session.notice !== null && index >= progressCount(session)
-          ? noticeClip(config, session.notice)
+        session.notice && index >= progressCount(session)
+          ? noticeClip(config)
           : await currentClip(config, sessionId, session, index)
       if (clip === null) return common
       // Another request may have started it while this one waited for the picture.
