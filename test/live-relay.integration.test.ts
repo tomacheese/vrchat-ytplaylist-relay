@@ -38,6 +38,7 @@ test.skipIf(!shouldRun)(
       ytdlpPath: process.env.YTDLP_PATH ?? 'yt-dlp',
       defaultMaxSlots: 100,
       ytdlpTimeoutMs: 60_000,
+      ytdlpMaxResolves: 3,
       ytdlpPotBaseUrl: null,
       ytdlpCookiesFile: null,
       ytdlpCookiesTimeoutMs: 35_000,

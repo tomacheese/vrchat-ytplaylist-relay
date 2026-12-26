@@ -373,6 +373,7 @@ function resolveFor(
     cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
     timeoutMs: config.ytdlpTimeoutMs,
     cacheTtlMs: bypassCache ? 0 : config.manifestCacheTtlMs,
+    maxConcurrent: config.ytdlpMaxResolves,
   })
 }
 

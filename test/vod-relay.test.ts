@@ -86,6 +86,7 @@ let root: string
 function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     ytdlpTimeoutMs: 1000,
+    ytdlpMaxResolves: 3,
     liveRelayIdleTtlMs: 60_000,
     liveRelayMaxBytes: 10 * 1024 * 1024 * 1024,
     vodPrefetchWindow: 4,

@@ -73,6 +73,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     ytdlpPath: 'yt-dlp',
     defaultMaxSlots: 100,
     ytdlpTimeoutMs: 1000,
+    ytdlpMaxResolves: 3,
     ytdlpPotBaseUrl: null,
     ytdlpCookiesFile: null,
     ytdlpCookiesTimeoutMs: 35_000,

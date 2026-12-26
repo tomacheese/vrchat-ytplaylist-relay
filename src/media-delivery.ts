@@ -55,6 +55,7 @@ function resolveVideoInfoFor(
     cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
     timeoutMs: config.ytdlpTimeoutMs,
     cacheTtlMs: config.manifestCacheTtlMs,
+    maxConcurrent: config.ytdlpMaxResolves,
   })
 }
 

@@ -19,7 +19,8 @@ import { fetchPlaylistEntries } from './ytdlp'
 
 const refreshMutex = new KeyedMutex()
 const relayWarmupMinDurationSeconds = 30 * 60
-const relayWarmupConcurrency = 2
+// Background resolutions run one at a time (`resolve-queue.ts`).
+const relayWarmupConcurrency = 1
 const relayWarmupLimitPerPlaylist = 8
 const relayWarmupQueueLimit = 32
 const relayWarmupQueue: {
@@ -108,6 +109,8 @@ function startRelayWarmups(config: AppConfig): void {
           cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
           timeoutMs: config.ytdlpTimeoutMs,
           cacheTtlMs: config.manifestCacheTtlMs,
+          maxConcurrent: config.ytdlpMaxResolves,
+          background: true,
         })
           .then(() => {
             logger.info('relay.warmup.completed', 'Relay warm-up completed', {

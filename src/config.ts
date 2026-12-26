@@ -14,6 +14,8 @@ export interface AppConfig {
   ytdlpPath: string
   defaultMaxSlots: number
   ytdlpTimeoutMs: number
+  /** yt-dlp video resolutions allowed to run at once. */
+  ytdlpMaxResolves: number
   /** Base URL of the bgutil PO Token provider passed to yt-dlp, without a trailing slash; `null` disables it. */
   ytdlpPotBaseUrl: string | null
   /** Netscape cookies file for yt-dlp; used only while it exists and is non-empty. */
@@ -283,6 +285,13 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       60_000,
       1,
       2_147_483_647
+    ),
+    // A running resolve loaded a 2-core host by about 0.7, so three keep it near two.
+    ytdlpMaxResolves: readInteger(
+      'YTDLP_MAX_CONCURRENT_RESOLVES',
+      overrides.ytdlpMaxResolves ?? process.env.YTDLP_MAX_CONCURRENT_RESOLVES,
+      3,
+      1
     ),
     ytdlpPotBaseUrl: readPotBaseUrl(overrides),
     ytdlpCookiesFile: readCookiesFile(overrides),

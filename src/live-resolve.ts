@@ -1,4 +1,5 @@
 import { logger } from './logger'
+import { promoteResolve, withResolveSlot } from './resolve-queue'
 import type { RunYtdlpOptions } from './ytdlp'
 import { resolveVideoJson } from './ytdlp'
 
@@ -133,21 +134,35 @@ function extractHlsMasterManifestUrl(
  *
  * Repeated calls for one videoId within `cacheTtlMs` run yt-dlp once. If yt-dlp fails, the error
  * propagates and nothing is cached, so a transient error doesn't keep returning 502 for long.
+ *
+ * At most `maxConcurrent` runs happen at once; further calls wait. Pass `background` when no viewer
+ * is waiting for the result.
  */
 export async function resolveVideoInfo(
   videoId: string,
-  options: RunYtdlpOptions & { cacheTtlMs: number }
+  options: RunYtdlpOptions & {
+    cacheTtlMs: number
+    maxConcurrent: number
+    background?: boolean
+  }
 ): Promise<ResolvedVideoInfo> {
   const cached = resolveCache.get(videoId)
   if (cached && Date.now() - cached.fetchedAt < options.cacheTtlMs) {
     return cached.info
   }
 
+  const { maxConcurrent: limit, background = false } = options
   const inFlight = inFlightResolutions.get(videoId)
-  if (inFlight) return inFlight
+  if (inFlight) {
+    if (!background) promoteResolve(videoId)
+    return inFlight
+  }
 
   const promise = (async () => {
-    const raw = (await resolveVideoJson(videoId, options)) as YtdlpVideoJson
+    // One slot covers the anonymous run and the cookie retry, which never overlap.
+    const raw = (await withResolveSlot(videoId, { limit, background }, () =>
+      resolveVideoJson(videoId, options)
+    )) as YtdlpVideoJson
     const isLive = raw.is_live === true
     const hls = extractHlsMasterManifestUrl(videoId, raw.formats, isLive)
     const info: ResolvedVideoInfo = {

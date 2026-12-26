@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict'
+import { beforeEach, describe, test, vi } from 'vitest'
+import { clearResolveCache, resolveVideoInfo } from '../src/live-resolve'
+import { resolveVideoJson } from '../src/ytdlp'
+
+vi.mock('../src/ytdlp', () => ({ resolveVideoJson: vi.fn() }))
+
+/** The yt-dlp runs in progress, by videoId, in start order. */
+const running = new Map<string, PromiseWithResolvers<unknown>>()
+
+function resolve(videoId: string, background = false): Promise<unknown> {
+  return resolveVideoInfo(videoId, {
+    ytdlpPath: 'unused',
+    timeoutMs: 1000,
+    cacheTtlMs: 60_000,
+    maxConcurrent: 3,
+    background,
+  })
+}
+
+async function finish(videoId: string): Promise<void> {
+  running.get(videoId)?.resolve({})
+  running.delete(videoId)
+  await new Promise((done) => setImmediate(done))
+}
+
+const started = (): string[] => Array.from(running, ([videoId]) => videoId)
+
+beforeEach(async () => {
+  while (running.size > 0) await finish(started()[0])
+  clearResolveCache()
+  vi.mocked(resolveVideoJson).mockImplementation((videoId) => {
+    const run = Promise.withResolvers<unknown>()
+    running.set(videoId, run)
+    return run.promise
+  })
+})
+
+describe('yt-dlp resolution slots', () => {
+  test('never runs more than the limit, and starts the waiting ones in order', async () => {
+    const all = ['a', 'b', 'c', 'd', 'e'].map((id) => resolve(id))
+    await finish('none')
+    assert.deepEqual(started(), ['a', 'b', 'c'])
+    await finish('b')
+    assert.deepEqual(started(), ['a', 'c', 'd'])
+    for (const id of ['a', 'c', 'd', 'e']) await finish(id)
+    await Promise.all(all)
+  })
+
+  test('frees the slot of a failed run', async () => {
+    const failing = resolve('a')
+    void resolve('b')
+    void resolve('c')
+    void resolve('d')
+    await finish('none')
+    running.get('a')?.reject(new Error('yt-dlp failed'))
+    running.delete('a')
+    await assert.rejects(failing, /^Error: yt-dlp failed$/)
+    await finish('none')
+    assert.deepEqual(started(), ['b', 'c', 'd'])
+  })
+
+  test('runs background ones one at a time, leaving the other slots to viewers', async () => {
+    void resolve('w1', true)
+    void resolve('w2', true)
+    await finish('none')
+    assert.deepEqual(started(), ['w1'])
+    void resolve('a')
+    void resolve('b')
+    void resolve('c')
+    await finish('none')
+    assert.deepEqual(started(), ['w1', 'a', 'b'])
+    await finish('w1')
+    // The waiting viewer goes first, and the warm-up waits until no viewer is left.
+    assert.deepEqual(started(), ['a', 'b', 'c'])
+    await finish('a')
+    await finish('b')
+    assert.deepEqual(started(), ['c'])
+    await finish('c')
+    assert.deepEqual(started(), ['w2'])
+  })
+
+  test('a viewer joining a waiting background run moves it ahead', async () => {
+    void resolve('a')
+    const warmup = resolve('w', true)
+    await finish('none')
+    assert.deepEqual(started(), ['a'])
+    const viewer = resolve('w')
+    await finish('none')
+    assert.deepEqual(started(), ['a', 'w'])
+    await finish('w')
+    assert.deepEqual(await viewer, await warmup)
+  })
+})

@@ -76,6 +76,7 @@ const config: AppConfig = {
   ytdlpPath: 'yt-dlp',
   defaultMaxSlots: 100,
   ytdlpTimeoutMs: 1000,
+  ytdlpMaxResolves: 3,
   ytdlpPotBaseUrl: null,
   ytdlpCookiesFile: null,
   ytdlpCookiesTimeoutMs: 35_000,
@@ -1663,6 +1664,7 @@ test('GET /:playlistId/:position.mp4 triggers a refresh fallback when slot state
     // fallback is invoked, so whether it succeeds does not matter).
     ytdlpPath: 'yt-dlp-does-not-exist',
     ytdlpTimeoutMs: 1000,
+    ytdlpMaxResolves: 3,
   }
   const app = createApp(coldConfig)
   let coldServer: Server | undefined
@@ -1715,6 +1717,7 @@ test('GET /:playlistId/manifest.json accepts any playlistId when the allowlist i
     // Make it fail immediately without launching a real yt-dlp (the goal is to verify only the allowlist behavior).
     ytdlpPath: 'yt-dlp-does-not-exist',
     ytdlpTimeoutMs: 1000,
+    ytdlpMaxResolves: 3,
   }
   const app = createApp(openConfig)
   let openServer: Server | undefined

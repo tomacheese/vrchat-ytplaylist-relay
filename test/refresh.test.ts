@@ -40,6 +40,7 @@ function baseConfig(
     ytdlpPath: 'yt-dlp-does-not-exist',
     defaultMaxSlots: 100,
     ytdlpTimeoutMs: 1000,
+    ytdlpMaxResolves: 3,
     ytdlpPotBaseUrl: null,
     ytdlpCookiesFile: null,
     ytdlpCookiesTimeoutMs: 35_000,
@@ -229,6 +230,7 @@ if (args.includes('--flat-playlist')) {
     dataDir: dir,
     ytdlpPath: scriptPath,
     ytdlpTimeoutMs: 5000,
+    ytdlpMaxResolves: 3,
     vodDelivery: 'relay',
   })
 
@@ -236,7 +238,7 @@ if (args.includes('--flat-playlist')) {
     const result = await refreshPlaylist(config, 'pl-relay-warmup')
     const startDeadline = Date.now() + 1000
     while (
-      fs.readFileSync(callsPath, 'utf8').trim().split('\n').length < 3 &&
+      fs.readFileSync(callsPath, 'utf8').trim().split('\n').length < 2 &&
       Date.now() < startDeadline
     ) {
       await new Promise((resolve) => setTimeout(resolve, 20))
@@ -246,7 +248,8 @@ if (args.includes('--flat-playlist')) {
     assert.equal(result.ok, true)
     assert.equal(calls.includes('playlist?list=pl-relay-warmup'), true)
     assert.equal(calls.includes('watch?v=long0000000'), true)
-    assert.equal(calls.includes('watch?v=long0000001'), true)
+    // One at a time, so that viewers find free resolution slots.
+    assert.equal(calls.includes('watch?v=long0000001'), false)
     assert.equal(calls.includes('watch?v=short000001'), false)
     assert.equal(calls.includes('watch?v=short000002'), false)
     assert.equal(fs.existsSync(completedPath), false)
@@ -617,6 +620,7 @@ if (args.includes('--flat-playlist')) {
         mediaCacheDir: path.join(dir, 'cache'),
         ytdlpPath: scriptPath,
         ytdlpTimeoutMs: 5000,
+        ytdlpMaxResolves: 3,
         ...overrides,
       })
       await refreshPlaylist(config, playlistId)
@@ -688,6 +692,7 @@ test('a restart restores the saved manifest and answers without waiting for yt-d
     dataDir: dir,
     ytdlpPath: fake.scriptPath,
     ytdlpTimeoutMs: 5000,
+    ytdlpMaxResolves: 3,
     manifestCacheTtlMs: 0,
   })
   try {
