@@ -15,7 +15,11 @@ import {
   withSlotStateLock,
 } from './manifest-store'
 import type { Manifest } from './types'
-import { fetchPlaylistEntries } from './ytdlp'
+import {
+  BOT_DETECTION_COOLDOWN_MS,
+  fetchPlaylistEntries,
+  isBotDetectionError,
+} from './ytdlp'
 
 const refreshMutex = new KeyedMutex()
 const relayWarmupMinDurationSeconds = 30 * 60
@@ -29,6 +33,7 @@ const relayWarmupQueue: {
   requestId?: string
 }[] = []
 const scheduledRelayWarmups = new Set<string>()
+let warmupsPausedUntil = 0
 let activeRelayWarmups = 0
 
 /**
@@ -80,6 +85,19 @@ function pruneRecentFailures(): void {
   }
 }
 
+/** Drops the queued warm-ups too; a later Playlist refresh schedules them again. */
+function pauseWarmups(): void {
+  warmupsPausedUntil = Date.now() + BOT_DETECTION_COOLDOWN_MS
+  for (const { videoId } of relayWarmupQueue.splice(0)) {
+    scheduledRelayWarmups.delete(videoId)
+  }
+  logger.warn(
+    'relay.warmup.paused',
+    'Relay warm-ups paused after bot detection',
+    { duration_ms: BOT_DETECTION_COOLDOWN_MS }
+  )
+}
+
 function startRelayWarmups(config: AppConfig): void {
   while (
     activeRelayWarmups < relayWarmupConcurrency &&
@@ -120,6 +138,7 @@ function startRelayWarmups(config: AppConfig): void {
             })
           })
           .catch((err: unknown) => {
+            if (isBotDetectionError(err)) pauseWarmups()
             logger.warn('relay.warmup.failed', 'Relay warm-up failed', {
               playlist_id: warmup.playlistId,
               video_id: warmup.videoId,
@@ -138,6 +157,7 @@ function scheduleRelayWarmups(
   playlistId: string,
   entries: Awaited<ReturnType<typeof fetchPlaylistEntries>>
 ): void {
+  if (Date.now() < warmupsPausedUntil) return
   const longEntries = entries
     .filter(
       (entry) =>

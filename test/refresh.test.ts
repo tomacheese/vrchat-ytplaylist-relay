@@ -725,3 +725,49 @@ test('a restart restores the saved manifest and answers without waiting for yt-d
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('relay warm-ups stop at the first bot detection', async () => {
+  const dir = tempDataDir()
+  const scriptPath = path.join(dir, 'fake-ytdlp.mjs')
+  const callsPath = path.join(dir, 'calls')
+  const entries = ['warm0000001', 'warm0000002', 'warm0000003'].map((id) => ({
+    id,
+    title: id,
+    duration: 3600,
+  }))
+  fs.writeFileSync(
+    scriptPath,
+    String.raw`#!/usr/bin/env node
+import fs from 'node:fs'
+if (process.argv.includes('--flat-playlist')) {
+  process.stdout.write(${JSON.stringify(JSON.stringify({ entries }))})
+} else {
+  fs.appendFileSync(${JSON.stringify(callsPath)}, 'called\n')
+  process.stderr.write("Sign in to confirm you're not a bot")
+  process.exit(1)
+}
+`,
+    { mode: 0o755 }
+  )
+  const config = baseConfig('pl-bot-warmup', {
+    dataDir: dir,
+    ytdlpPath: scriptPath,
+    ytdlpTimeoutMs: 5000,
+    vodDelivery: 'relay',
+  })
+  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  try {
+    await refreshPlaylist(config, 'pl-bot-warmup')
+    await vi.waitFor(() => {
+      const events = output.mock.calls.map(
+        ([line]) => parseLogRecord(line as string).event
+      )
+      assert.ok(events.includes('relay.warmup.paused'))
+    })
+    await refreshPlaylist(config, 'pl-bot-warmup')
+    assert.equal(fs.readFileSync(callsPath, 'utf8'), 'called\n')
+  } finally {
+    output.mockRestore()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

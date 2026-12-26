@@ -555,6 +555,32 @@ export async function resolveVideoJson(
   }
 }
 
+/** How long background work pauses after bot detection. ponytail: fixed 5 minutes, make it an env var if it needs to vary. */
+export const BOT_DETECTION_COOLDOWN_MS = 5 * 60 * 1000
+
+/**
+ * Whether the yt-dlp stderr shows a block by YouTube's bot detection.
+ * This is a temporary IP block rather than a per-video problem, so background work pauses instead of retrying.
+ */
+export function isBotDetectionError(err: unknown): boolean {
+  return (
+    err instanceof YtdlpError &&
+    /Sign in to confirm you.re not a bot/.test(err.stderr)
+  )
+}
+
+/** Whether the yt-dlp stderr shows a video-unavailable error that retrying will not fix. */
+export function isPermanentVideoError(err: unknown): boolean {
+  return (
+    err instanceof YtdlpError &&
+    // YouTube words its rate limit as "Video unavailable ... try again later".
+    !/try again later|rate-limited/.test(err.stderr) &&
+    /Video unavailable|Private video|This video is unavailable|This video has been removed/.test(
+      err.stderr
+    )
+  )
+}
+
 /** Options for {@link downloadVideo}. */
 export interface DownloadVideoOptions extends RunYtdlpOptions {
   /** Maximum video height (px); the best-quality format at or below it is chosen. */
