@@ -1,6 +1,12 @@
 import { logger } from './logger'
+import { promoteResolve, withResolveSlot } from './resolve-queue'
 import type { RunYtdlpOptions } from './ytdlp'
-import { resolveVideoJson } from './ytdlp'
+import {
+  YtdlpError,
+  isBotDetectionError,
+  isPermanentVideoError,
+  resolveVideoJson,
+} from './ytdlp'
 
 /** Minimal info extracted from `yt-dlp -j` needed to choose the delivery method. */
 export interface ResolvedVideoInfo {
@@ -16,6 +22,8 @@ export interface ResolvedVideoInfo {
    * into MPEG-TS per segment with ffmpeg (`vod-relay.ts`).
    */
   hlsIsMaster: boolean
+  /** Length of the video as yt-dlp reports it; absent for live streams. */
+  durationSeconds?: number
 }
 
 /** Cache entry for `resolveVideoInfo`. */
@@ -29,12 +37,33 @@ interface CacheEntry {
  * Within the TTL yt-dlp is not re-run, limiting yt-dlp load from frequently hit positions in mixed modes.
  */
 const resolveCache = new Map<string, CacheEntry>()
-const inFlightResolutions = new Map<string, Promise<ResolvedVideoInfo>>()
+interface Callers {
+  /** One per caller; the run is given up once all of them answer false while it is queued. */
+  interest: (() => boolean)[]
+  /** True once a caller is not a background one. */
+  viewer: boolean
+}
+interface InFlight extends Callers {
+  promise: Promise<ResolvedVideoInfo>
+}
+const inFlightResolutions = new Map<string, InFlight>()
+/** Failures that running yt-dlp again soon would repeat, so requests get them without a slot. */
+const heldFailures = new Map<string, { until: number; error: unknown }>()
+const PERMANENT_FAILURE_HOLD_MS = 10 * 60 * 1000
+const TEMPORARY_FAILURE_HOLD_MS = 3 * 60 * 1000
+
+/** How long `error` is answered again instead of running yt-dlp; 0 to run it for the next request. */
+function failureHoldMs(error: unknown): number {
+  if (isPermanentVideoError(error)) return PERMANENT_FAILURE_HOLD_MS
+  const timedOut = error instanceof YtdlpError && error.code === 'ETIMEDOUT'
+  return timedOut || isBotDetectionError(error) ? TEMPORARY_FAILURE_HOLD_MS : 0
+}
 
 /** Only the fields of the `yt-dlp -j` JSON needed to detect live. */
 interface YtdlpVideoJson {
   is_live?: unknown
   formats?: unknown
+  duration?: unknown
 }
 
 /**
@@ -132,44 +161,109 @@ function extractHlsMasterManifestUrl(
  * manifest URL. Called wherever the live flag or the HLS manifest is needed.
  *
  * Repeated calls for one videoId within `cacheTtlMs` run yt-dlp once. If yt-dlp fails, the error
- * propagates and nothing is cached, so a transient error doesn't keep returning 502 for long.
+ * propagates and nothing is cached, so a transient error doesn't keep returning 502 for long. The
+ * exceptions fail again without running yt-dlp: a removed or private video for 10 minutes, and for 3
+ * a bot check or a timeout that a viewer (not only a background caller) was waiting on.
+ *
+ * At most `maxConcurrent` runs happen at once; further calls wait. Pass `background` when no viewer
+ * is waiting for the result, and `wanted` when the caller can stop waiting: a queued run that no
+ * caller wants any more rejects with `ResolveAbandonedError`.
  */
 export async function resolveVideoInfo(
   videoId: string,
-  options: RunYtdlpOptions & { cacheTtlMs: number }
+  options: RunYtdlpOptions & {
+    cacheTtlMs: number
+    maxConcurrent: number
+    background?: boolean
+    wanted?: () => boolean
+  }
 ): Promise<ResolvedVideoInfo> {
   const cached = resolveCache.get(videoId)
   if (cached && Date.now() - cached.fetchedAt < options.cacheTtlMs) {
     return cached.info
   }
 
+  const held = heldFailures.get(videoId)
+  if (held && Date.now() < held.until) throw held.error
+
+  const { maxConcurrent: limit, background = false } = options
+  const wanted = options.wanted ?? (() => true)
   const inFlight = inFlightResolutions.get(videoId)
-  if (inFlight) return inFlight
+  if (inFlight) {
+    inFlight.interest.push(wanted)
+    if (!background) {
+      inFlight.viewer = true
+      promoteResolve(videoId)
+    }
+    return inFlight.promise
+  }
+
+  const callers: Callers = { interest: [wanted], viewer: !background }
+  const slot = {
+    limit,
+    background,
+    wanted: () => callers.interest.some((isWanted) => isWanted()),
+    // At once, so that a caller arriving next starts a new run instead of joining this one.
+    onDrop: () => {
+      inFlightResolutions.delete(videoId)
+    },
+  }
 
   const promise = (async () => {
-    const raw = (await resolveVideoJson(videoId, options)) as YtdlpVideoJson
+    // One slot covers the anonymous run and the cookie retry, which never overlap.
+    const raw = (await withResolveSlot(videoId, slot, () =>
+      resolveVideoJson(videoId, options)
+    )) as YtdlpVideoJson
     const isLive = raw.is_live === true
     const hls = extractHlsMasterManifestUrl(videoId, raw.formats, isLive)
     const info: ResolvedVideoInfo = {
       isLive,
       hlsMasterManifestUrl: hls.url,
       hlsIsMaster: hls.isMaster,
+      ...(typeof raw.duration === 'number' && {
+        durationSeconds: raw.duration,
+      }),
     }
     resolveCache.set(videoId, { info, fetchedAt: Date.now() })
     return info
   })()
-  inFlightResolutions.set(videoId, promise)
+  // The same object, so that callers joining later are seen.
+  const entry: InFlight = Object.assign(callers, { promise })
+  inFlightResolutions.set(videoId, entry)
   try {
     return await promise
+  } catch (error) {
+    const holdMs = failureHoldMs(error)
+    // A warm-up's trouble must not keep a viewer from trying; a removed video is gone for both.
+    if (holdMs > 0 && (callers.viewer || isPermanentVideoError(error))) {
+      heldFailures.set(videoId, { until: Date.now() + holdMs, error })
+    }
+    throw error
   } finally {
-    if (inFlightResolutions.get(videoId) === promise) {
+    if (inFlightResolutions.get(videoId)?.promise === promise) {
       inFlightResolutions.delete(videoId)
     }
   }
+}
+
+/** Whether `resolveVideoInfo` would answer from its cache without running yt-dlp. */
+export function hasFreshResolution(
+  videoId: string,
+  cacheTtlMs: number
+): boolean {
+  const cached = resolveCache.get(videoId)
+  return cached !== undefined && Date.now() - cached.fetchedAt < cacheTtlMs
+}
+
+/** Whether `resolveVideoInfo` would fail with an earlier error without running yt-dlp. */
+export function isResolutionHeld(videoId: string): boolean {
+  const held = heldFailures.get(videoId)
+  return held !== undefined && Date.now() < held.until
 }
 
 /** For tests: clears the cache. */
 export function clearResolveCache(): void {
   resolveCache.clear()
   inFlightResolutions.clear()
+  heldFailures.clear()
 }

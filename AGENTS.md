@@ -11,7 +11,7 @@ Guidance for coding agents and contributors working in this repository.
 
 A Node.js (TypeScript, Express) service that uses yt-dlp to fetch YouTube Playlist entries. It exposes a manifest and media routes for VRChat worlds, and does not depend on a specific world-side player implementation.
 
-Manifests are fetched on demand and cached in memory. `src/manifest-store.ts` assigns each video ID a persistent position. Positions are never reused, so existing media URLs keep their meaning as a Playlist changes. Persisted state (`slots.json`) contains position mappings and refresh metadata only, not Playlist titles or ordering.
+Manifests are fetched on demand and cached in memory; the last one is also saved as `manifest.json` next to `slots.json` under `DATA_DIR/<playlist>/` and restored after a restart. A cached manifest past its TTL is served at once and refreshed in the background, and only a never-fetched Playlist blocks the response. `src/manifest-store.ts` assigns each video ID a persistent position. Positions are never reused, so existing media URLs keep their meaning as a Playlist changes. Persisted state (`slots.json`) contains position mappings and refresh metadata only, not Playlist titles or ordering.
 
 User-facing setup and endpoint documentation is in `README.md`; log fields and events are in `docs/logging.md`.
 

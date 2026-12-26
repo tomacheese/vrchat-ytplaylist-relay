@@ -10,6 +10,13 @@ import {
   triggerBackgroundDownload,
 } from './media-cache'
 import { logger } from './logger'
+import {
+  capturedSession,
+  choosePlaceholder,
+  isSessionAwaited,
+  recentlyFailed,
+} from './placeholder'
+import { ResolveAbandonedError } from './resolve-queue'
 
 /**
  * Info for building the redirect URL to the republished-file route in Live proxy mode.
@@ -32,18 +39,27 @@ function redirectToYoutube(res: Response, videoId: string): void {
   )
 }
 
+/** 302-redirects to a placeholder session's playlist. */
+function redirectToSession(res: Response, sessionId: string): void {
+  res.redirect(302, `/placeholder/${sessionId}/live.m3u8`)
+}
+
 /** Resolves a videoId using the yt-dlp options from `config` (thin wrapper over `resolveVideoInfo`). */
 function resolveVideoInfoFor(
   config: AppConfig,
-  videoId: string
+  videoId: string,
+  wanted: () => boolean
 ): Promise<ResolvedVideoInfo> {
   return resolveVideoInfo(videoId, {
     ytdlpPath: config.ytdlpPath,
     potBaseUrl: config.ytdlpPotBaseUrl,
+    trackProgress: config.placeholderPlaylist && config.vodDelivery === 'relay',
     cookiesFile: config.ytdlpCookiesFile,
     cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
     timeoutMs: config.ytdlpTimeoutMs,
     cacheTtlMs: config.manifestCacheTtlMs,
+    maxConcurrent: config.ytdlpMaxResolves,
+    wanted,
   })
 }
 
@@ -210,6 +226,9 @@ function serveLiveProxy(
  * `VOD_BACKGROUND_CACHE` (VOD "relay" only): serve a cached file when present, otherwise start the
  * download in the background and answer with the "relay" response.
  *
+ * `PLACEHOLDER_PLAYLIST` (VOD "relay" only): a slow resolution of a confirmed VOD is answered with a
+ * placeholder session instead (`placeholder.ts`).
+ *
  * Failures (resolve error, no HLS manifest, relay setup, VOD download) follow `DELIVERY_FALLBACK`, whatever
  * the video kind, so the policy never depends on knowing the kind first.
  *
@@ -236,12 +255,16 @@ export function resolveAndServe(
       const startedAt = performance.now()
       let mode: DeliveryMechanism = config.vodDelivery
       let isLive: boolean | undefined
+      let videoDurationSeconds: number | undefined
+      let sessionId: string | undefined
       res.once('finish', () => {
         const fields = {
           video_id: videoId,
           mode,
           is_live: isLive,
           status_code: res.statusCode,
+          session_id: sessionId,
+          video_duration_seconds: videoDurationSeconds,
           duration_ms: Math.round(performance.now() - startedAt),
         }
         if (res.statusCode >= 500) {
@@ -258,6 +281,19 @@ export function resolveAndServe(
           )
         }
       })
+
+      const placeholder =
+        config.placeholderPlaylist && config.vodDelivery === 'relay'
+      const clientIp = res.req.ip ?? ''
+      // Before the cached file: a download finishing mid-session must not switch a captured player.
+      if (placeholder) {
+        const captured = capturedSession(config, videoId, clientIp)
+        if (captured !== null) {
+          sessionId = captured
+          redirectToSession(res, captured)
+          return
+        }
+      }
 
       if (
         config.vodDelivery === 'proxy' ||
@@ -279,9 +315,37 @@ export function resolveAndServe(
         return
       }
 
-      resolveVideoInfoFor(config, videoId)
+      // The placeholder already failed for this video, so answer with the fallback without waiting.
+      if (
+        placeholder &&
+        config.deliveryFallback === 'youtube' &&
+        recentlyFailed(config, videoId)
+      ) {
+        redirectToYoutube(res, videoId)
+        return
+      }
+
+      // Once redirected to a session, the player waits there instead of on this response.
+      const resolution = resolveVideoInfoFor(config, videoId, () =>
+        sessionId === undefined ? !res.closed : isSessionAwaited(sessionId)
+      )
+      // null: already answered with a placeholder session.
+      const pending: Promise<ResolvedVideoInfo | null> = placeholder
+        ? choosePlaceholder(config, videoId, clientIp, resolution).then(
+            (id) => {
+              if (id === null) return resolution
+              sessionId = id
+              redirectToSession(res, id)
+              return null
+            }
+          )
+        : resolution
+
+      pending
         .then((info) => {
+          if (info === null) return
           isLive = info.isLive
+          videoDurationSeconds = info.durationSeconds
           mode = info.isLive ? config.liveDelivery : config.vodDelivery
 
           switch (mode) {
@@ -306,6 +370,8 @@ export function resolveAndServe(
           }
         })
         .catch((err: unknown) => {
+          // The client is gone, so there is nothing to answer.
+          if (err instanceof ResolveAbandonedError) return
           fail(
             config,
             videoId,

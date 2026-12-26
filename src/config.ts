@@ -14,6 +14,8 @@ export interface AppConfig {
   ytdlpPath: string
   defaultMaxSlots: number
   ytdlpTimeoutMs: number
+  /** yt-dlp video resolutions allowed to run at once. */
+  ytdlpMaxResolves: number
   /** Base URL of the bgutil PO Token provider passed to yt-dlp, without a trailing slash; `null` disables it. */
   ytdlpPotBaseUrl: string | null
   /** Netscape cookies file for yt-dlp; used only while it exists and is non-empty. */
@@ -45,6 +47,11 @@ export interface AppConfig {
    * while answering with the relay response. Ignored for the other VOD mechanisms.
    */
   vodBackgroundCache: boolean
+  /**
+   * With `vodDelivery === 'relay'`: answer a `.mp4` request for a confirmed VOD that still needs resolution
+   * with a placeholder live playlist instead of waiting.
+   */
+  placeholderPlaylist: boolean
   /** Directory where ffmpeg writes the republished HLS files (playlist + segments) in Live `proxy` mode. */
   liveRelayOutDir: string
   /**
@@ -158,16 +165,14 @@ function readChoice<T extends string>(
   return raw
 }
 
-function readBackgroundCache(overrides: Partial<AppConfig>): boolean {
-  const raw =
-    overrides.vodBackgroundCache ??
-    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
-    (process.env.VOD_BACKGROUND_CACHE?.trim() || 'false')
-  if (typeof raw === 'boolean') return raw
+/** Reads a `true` / `false` setting that defaults to `false`. */
+function readBoolean(name: string, override: boolean | undefined): boolean {
+  if (override !== undefined) return override
+  // An empty string also falls back to the default, hence ||.
+  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
+  const raw = process.env[name]?.trim() || 'false'
   if (raw !== 'true' && raw !== 'false') {
-    throw new Error(
-      `VOD_BACKGROUND_CACHE must be "true" or "false" (got: ${raw})`
-    )
+    throw new Error(`${name} must be "true" or "false" (got: ${raw})`)
   }
   return raw === 'true'
 }
@@ -281,6 +286,13 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       1,
       2_147_483_647
     ),
+    // A running resolve loaded a 2-core host by about 0.7, so three keep it near two.
+    ytdlpMaxResolves: readInteger(
+      'YTDLP_MAX_CONCURRENT_RESOLVES',
+      overrides.ytdlpMaxResolves ?? process.env.YTDLP_MAX_CONCURRENT_RESOLVES,
+      3,
+      1
+    ),
     ytdlpPotBaseUrl: readPotBaseUrl(overrides),
     ytdlpCookiesFile: readCookiesFile(overrides),
     ytdlpCookiesTimeoutMs: readInteger(
@@ -320,7 +332,14 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       overrides.deliveryFallback,
       'none'
     ),
-    vodBackgroundCache: readBackgroundCache(overrides),
+    vodBackgroundCache: readBoolean(
+      'VOD_BACKGROUND_CACHE',
+      overrides.vodBackgroundCache
+    ),
+    placeholderPlaylist: readBoolean(
+      'PLACEHOLDER_PLAYLIST',
+      overrides.placeholderPlaylist
+    ),
     liveRelayOutDir: path.resolve(
       overrides.liveRelayOutDir ??
         process.env.LIVE_RELAY_OUT_DIR ??

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import express, { type Express } from 'express'
 import type { NextFunction, Request, Response } from 'express'
+import { VIDEO_ID_PATTERN } from './config'
 import type { AppConfig } from './config'
 import { logger, normalizeError } from './logger'
 import { adminRouter } from './routes/admin'
@@ -8,8 +9,11 @@ import { healthRouter } from './routes/health'
 import { liveRouter } from './routes/live'
 import { manifestRouter } from './routes/manifest'
 import { mediaRouter } from './routes/media'
+import { placeholderRouter } from './routes/placeholder'
 import { rootRouter } from './routes/root'
 import { videoRouter } from './routes/video'
+
+const SESSION_ID_PATTERN = /^[\da-f-]{36}$/
 
 /** Returns the Express route template, never exposing the raw request path when unresolved. */
 function routeTemplate(req: Request): string {
@@ -20,6 +24,17 @@ function routeTemplate(req: Request): string {
   if (typeof routePath === 'string') return `${baseUrl}${routePath}`
   if (Array.isArray(routePath)) return `${baseUrl}${routePath.join('|')}`
   return 'unmatched'
+}
+
+function relayTarget(req: Request): Record<string, string> {
+  // Not set for a request that matched no route.
+  const params = req.params as Record<string, string> | undefined
+  const videoId = params?.videoId ?? ''
+  const sessionId = params?.sessionId ?? ''
+  return {
+    ...(VIDEO_ID_PATTERN.test(videoId) && { video_id: videoId }),
+    ...(SESSION_ID_PATTERN.test(sessionId) && { session_id: sessionId }),
+  }
 }
 
 export function createApp(config: AppConfig): Express {
@@ -36,9 +51,12 @@ export function createApp(config: AppConfig): Express {
       res.once('finish', () => {
         const route = routeTemplate(req)
         const isHealthCheck = req.method === 'GET' && route === '/health'
-        const isRelaySegmentRequest =
-          route === '/live/:videoId/:file' ||
-          route === '/:playlistId/:position/live/:file'
+        const isRelaySegmentRequest = [
+          '/live/:videoId/:file',
+          '/:playlistId/:position/live/:file',
+          '/placeholder/:sessionId/live.m3u8',
+          '/placeholder/:sessionId/:file',
+        ].includes(route)
         const statusCode = res.statusCode
         if ((isHealthCheck || isRelaySegmentRequest) && statusCode < 400) return
 
@@ -47,6 +65,8 @@ export function createApp(config: AppConfig): Express {
           route,
           status_code: statusCode,
           duration_ms: Math.round(performance.now() - startedAt),
+          // Ties a playback error to its video or session; the raw path is never logged.
+          ...(statusCode >= 400 && relayTarget(req)),
         }
         const message = 'HTTP request completed'
         if (statusCode >= 500) {
@@ -86,6 +106,7 @@ export function createApp(config: AppConfig): Express {
   // and it would be permanently unreachable.
   app.use(manifestRouter(config))
   app.use(liveRouter(config))
+  app.use(placeholderRouter(config))
   app.use(videoRouter(config))
   app.use(mediaRouter(config))
 

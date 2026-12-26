@@ -7,6 +7,8 @@ import type { AppConfig } from '../config'
 import { absolutizePlaylistUris } from '../hls-filter'
 import {
   LIVE_PLAYLIST_FILE_NAME,
+  ensureLiveRelay,
+  hasRelay,
   liveRelayDirFor,
   touchLiveRelay,
 } from '../live-relay'
@@ -22,18 +24,23 @@ const POSITION_PATTERN = /^(\d+)$/
 const LIVE_FILE_PATTERN = /^live\.m3u8$|^live\d+\.ts$|^seg\d+\.ts$/
 const VOD_SEGMENT_PATTERN = /^seg(\d+)\.ts$/
 
-/**
- * Shared handler serving the Live republished files (master playlist / segments) for a videoId.
- * Called from both `GET /{playlistId}/{position}/live/{file}` and `GET /live/{videoId}/{file}`,
- * each passing a videoId it has already resolved in its own way.
- * Viewing clients keep re-fetching the master playlist / segments, so `touchLiveRelay()` updates
- * the videoId's `lastAccessedAt`.
- * This keeps `evictIdleLiveRelays()` from mistaking a process in use for idle.
- * `basePath` (ending in `/`) is the URL directory the file was requested from; the playlist's
- * segment URIs are rewritten to absolute paths under it, because AVPro's direct-open path resolves
- * them against the pre-redirect `.mp4` URL.
- */
-function serveLiveFile(
+/** Never rejects: without a relay the request is answered from what is on disk. */
+async function rebuildRelay(config: AppConfig, videoId: string): Promise<void> {
+  try {
+    const result = await ensureLiveRelay(config, videoId)
+    if ('error' in result) throw new Error(result.error)
+    logger.info('relay.rebuilt', 'Relay rebuilt for a player still using it', {
+      video_id: videoId,
+    })
+  } catch (error) {
+    logger.warn('relay.rebuild.failed', 'Failed to rebuild relay', {
+      video_id: videoId,
+      error,
+    })
+  }
+}
+
+function sendLiveFile(
   config: AppConfig,
   videoId: string,
   file: string,
@@ -41,10 +48,6 @@ function serveLiveFile(
   res: Response,
   next: NextFunction
 ): void {
-  if (!LIVE_FILE_PATTERN.test(file)) {
-    res.status(404).json({ error: 'invalid file' })
-    return
-  }
   touchLiveRelay(videoId)
   const baseDir = liveRelayDirFor(config, videoId)
   const filePath = path.join(baseDir, file)
@@ -96,6 +99,45 @@ function serveLiveFile(
       )
       res.status(502).json({ error: 'failed to prepare segment' })
     })
+}
+
+/**
+ * Shared handler serving the Live republished files (master playlist / segments) for a videoId.
+ * Called from both `GET /{playlistId}/{position}/live/{file}` and `GET /live/{videoId}/{file}`,
+ * each passing a videoId it has already resolved in its own way.
+ * Viewing clients keep re-fetching the master playlist / segments, so `touchLiveRelay()` updates
+ * the videoId's `lastAccessedAt`.
+ * This keeps `evictIdleLiveRelays()` from mistaking a process in use for idle.
+ * `basePath` (ending in `/`) is the URL directory the file was requested from; the playlist's
+ * segment URIs are rewritten to absolute paths under it, because AVPro's direct-open path resolves
+ * them against the pre-redirect `.mp4` URL.
+ *
+ * A player may still be playing from a relay that a restart or the idle eviction removed, so a
+ * request for its playlist or a VOD segment builds it again first.
+ */
+function serveLiveFile(
+  config: AppConfig,
+  videoId: string,
+  file: string,
+  basePath: string,
+  res: Response,
+  next: NextFunction
+): void {
+  if (!LIVE_FILE_PATTERN.test(file)) {
+    res.status(404).json({ error: 'invalid file' })
+    return
+  }
+  const rebuildable =
+    file === LIVE_PLAYLIST_FILE_NAME || VOD_SEGMENT_PATTERN.test(file)
+  if (rebuildable && !hasRelay(videoId)) {
+    rebuildRelay(config, videoId)
+      .then(() => {
+        sendLiveFile(config, videoId, file, basePath, res, next)
+      })
+      .catch(next)
+    return
+  }
+  sendLiveFile(config, videoId, file, basePath, res, next)
 }
 
 /**

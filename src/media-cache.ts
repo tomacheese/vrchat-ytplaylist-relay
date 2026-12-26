@@ -4,7 +4,12 @@ import path from 'node:path'
 import type { AppConfig } from './config'
 import { KeyedMutex } from './lock'
 import { logger } from './logger'
-import { downloadVideo, YtdlpError } from './ytdlp'
+import {
+  downloadVideo,
+  BOT_DETECTION_COOLDOWN_MS,
+  isBotDetectionError,
+  isPermanentVideoError,
+} from './ytdlp'
 
 /** Serializes cache downloads per videoId (prevents concurrent requests for the same video from downloading twice in VOD "proxy" delivery). */
 const downloadMutex = new KeyedMutex()
@@ -327,36 +332,12 @@ export function getFreshOrStale(
   return filePath
 }
 
-/** How long the whole prefetch pauses after bot detection. ponytail: fixed 5 minutes, make it an env var if it needs to vary. */
-const BOT_DETECTION_COOLDOWN_MS = 5 * 60 * 1000
-
 /** Wait before retrying a transient error such as a timeout. */
 const TRANSIENT_RETRY_DELAY_MS = 1000
 
 /** Waits for the given number of milliseconds. */
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-/**
- * Whether the yt-dlp stderr shows a block by YouTube's bot detection.
- * This is a temporary IP block rather than a per-video problem, so it is handled with a prefetch-wide cooldown, not retries.
- */
-function isBotDetectionError(err: unknown): boolean {
-  return (
-    err instanceof YtdlpError &&
-    /Sign in to confirm you.re not a bot/.test(err.stderr)
-  )
-}
-
-/** Whether the yt-dlp stderr shows a permanent video-unavailable error that retrying will not fix. */
-function isPermanentVideoError(err: unknown): boolean {
-  return (
-    err instanceof YtdlpError &&
-    /Video unavailable|Private video|This video is unavailable|This video has been removed/.test(
-      err.stderr
-    )
-  )
 }
 
 /** Logs a prefetch failure. */

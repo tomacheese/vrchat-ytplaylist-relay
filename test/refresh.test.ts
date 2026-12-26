@@ -10,6 +10,7 @@ import {
   primeManifestCacheForTests,
   refreshAll,
   refreshPlaylist,
+  resetManifestCacheForTests,
   resolveVideoIdForPosition,
 } from '../src/refresh'
 import type { Manifest } from '../src/types'
@@ -39,6 +40,7 @@ function baseConfig(
     ytdlpPath: 'yt-dlp-does-not-exist',
     defaultMaxSlots: 100,
     ytdlpTimeoutMs: 1000,
+    ytdlpMaxResolves: 3,
     ytdlpPotBaseUrl: null,
     ytdlpCookiesFile: null,
     ytdlpCookiesTimeoutMs: 35_000,
@@ -48,6 +50,7 @@ function baseConfig(
     liveDelivery: 'redirect',
     deliveryFallback: 'none',
     vodBackgroundCache: false,
+    placeholderPlaylist: false,
     liveRelayOutDir: tempDataDir(),
     liveRelayIdleTtlMs: 5 * 60 * 1000,
     liveRelayMaxBytes: 10 * 1024 * 1024 * 1024,
@@ -87,19 +90,19 @@ test('getManifestForClient returns the cached manifest within TTL without invoki
   assert.deepEqual(result.manifest, manifest('pl-fresh-cache'))
 })
 
-test('getManifestForClient serves the stale cached manifest when yt-dlp fails after TTL expiry', async () => {
+test('getManifestForClient keeps serving the stale cached manifest when the background refresh fails', async () => {
   const config = baseConfig('pl-stale-cache', { manifestCacheTtlMs: 1 })
   const stale = manifest('pl-stale-cache')
   primeManifestCacheForTests('pl-stale-cache', stale, Date.now() - 10_000)
 
-  const result = await getManifestForClient(config, 'pl-stale-cache')
+  const first = await getManifestForClient(config, 'pl-stale-cache')
+  assert.deepEqual(first, { manifest: stale })
+  // Joins the background refresh.
+  await refreshPlaylist(config, 'pl-stale-cache')
 
-  assert.deepEqual(
-    result.manifest,
-    stale,
-    'stale manifest must still be served on refresh failure'
-  )
-  assert.ok(result.error, 'refresh failure reason should be surfaced')
+  const second = await getManifestForClient(config, 'pl-stale-cache')
+  assert.deepEqual(second.manifest, stale)
+  assert.ok(second.error, 'refresh failure reason should be surfaced')
 })
 
 test('getManifestForClient returns null when there is no cache and yt-dlp fails', async () => {
@@ -227,6 +230,7 @@ if (args.includes('--flat-playlist')) {
     dataDir: dir,
     ytdlpPath: scriptPath,
     ytdlpTimeoutMs: 5000,
+    ytdlpMaxResolves: 3,
     vodDelivery: 'relay',
   })
 
@@ -234,7 +238,7 @@ if (args.includes('--flat-playlist')) {
     const result = await refreshPlaylist(config, 'pl-relay-warmup')
     const startDeadline = Date.now() + 1000
     while (
-      fs.readFileSync(callsPath, 'utf8').trim().split('\n').length < 3 &&
+      fs.readFileSync(callsPath, 'utf8').trim().split('\n').length < 2 &&
       Date.now() < startDeadline
     ) {
       await new Promise((resolve) => setTimeout(resolve, 20))
@@ -244,7 +248,8 @@ if (args.includes('--flat-playlist')) {
     assert.equal(result.ok, true)
     assert.equal(calls.includes('playlist?list=pl-relay-warmup'), true)
     assert.equal(calls.includes('watch?v=long0000000'), true)
-    assert.equal(calls.includes('watch?v=long0000001'), true)
+    // One at a time, so that viewers find free resolution slots.
+    assert.equal(calls.includes('watch?v=long0000001'), false)
     assert.equal(calls.includes('watch?v=short000001'), false)
     assert.equal(calls.includes('watch?v=short000002'), false)
     assert.equal(fs.existsSync(completedPath), false)
@@ -476,9 +481,11 @@ test('stale manifests survive failure metadata persistence errors and retry back
   const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   try {
     const first = await getManifestForClient(config, playlistId)
+    await refreshPlaylist(config, playlistId)
     const second = await getManifestForClient(config, playlistId)
     assert.deepEqual(first.manifest, stale)
-    assert.deepEqual(second, first)
+    assert.deepEqual(second.manifest, stale)
+    assert.ok(second.error)
     const failures = errorSpy.mock.calls.map(([line]) =>
       parseLogRecord(line as string)
     )
@@ -529,8 +536,12 @@ console.log(JSON.stringify({entries: [{id: 'abcdefghijk', title: 'Recovered'}]})
     fs.readFileSync(callsPath, 'utf8').trim().split('\n').length
   try {
     const first = await getManifestForClient(config, playlistId)
-    assert.deepEqual(first.manifest, stale)
-    assert.ok(first.error)
+    assert.deepEqual(first, { manifest: stale })
+    // The background refresh has finished once its failure is being reported.
+    await vi.waitFor(async () => {
+      const { error } = await getManifestForClient(config, playlistId)
+      assert.ok(error)
+    })
     await Promise.all([
       getManifestForClient(config, playlistId),
       getManifestForClient(config, playlistId),
@@ -538,7 +549,13 @@ console.log(JSON.stringify({entries: [{id: 'abcdefghijk', title: 'Recovered'}]})
     assert.equal(countCalls(), 1)
     vi.setSystemTime(Date.now() + 1001)
     await getManifestForClient(config, playlistId)
-    assert.equal(countCalls(), 2)
+    await vi.waitFor(() => {
+      assert.equal(countCalls(), 2)
+    })
+    await vi.waitFor(async () => {
+      const { error } = await getManifestForClient(config, playlistId)
+      assert.ok(error)
+    })
     fs.writeFileSync(readyPath, '')
     const explicit = await refreshPlaylist(config, playlistId)
     assert.equal(explicit.ok, true)
@@ -603,6 +620,7 @@ if (args.includes('--flat-playlist')) {
         mediaCacheDir: path.join(dir, 'cache'),
         ytdlpPath: scriptPath,
         ytdlpTimeoutMs: 5000,
+        ytdlpMaxResolves: 3,
         ...overrides,
       })
       await refreshPlaylist(config, playlistId)
@@ -633,4 +651,123 @@ if (args.includes('--flat-playlist')) {
   })
   assert.equal(warmOnly[0].includes('--merge-output-format'), false)
   assert.equal(warmOnly[0].includes('-j'), true)
+})
+
+/** A fake yt-dlp that lists one video titled after `title`, once `release` exists. */
+function gatedPlaylist(dir: string): {
+  scriptPath: string
+  title: string
+  release: string
+  calls: () => number
+} {
+  const scriptPath = path.join(dir, 'fake-ytdlp.mjs')
+  const title = path.join(dir, 'title')
+  const release = path.join(dir, 'release')
+  const callsPath = path.join(dir, 'calls')
+  fs.writeFileSync(
+    scriptPath,
+    String.raw`#!/usr/bin/env node
+import fs from 'node:fs'
+fs.appendFileSync(${JSON.stringify(callsPath)}, 'called\n')
+while (!fs.existsSync(${JSON.stringify(release)})) {
+  await new Promise((resolve) => setTimeout(resolve, 10))
+}
+const title = fs.readFileSync(${JSON.stringify(title)}, 'utf8')
+console.log(JSON.stringify({ entries: [{ id: 'abcdefghijk', title }] }))
+`,
+    { mode: 0o755 }
+  )
+  const calls = (): number =>
+    fs.existsSync(callsPath)
+      ? fs.readFileSync(callsPath, 'utf8').trim().split('\n').length
+      : 0
+  return { scriptPath, title, release, calls }
+}
+
+test('a restart restores the saved manifest and answers without waiting for yt-dlp', async () => {
+  const playlistId = 'pl-restart'
+  const dir = tempDataDir()
+  const fake = gatedPlaylist(dir)
+  const config = baseConfig(playlistId, {
+    dataDir: dir,
+    ytdlpPath: fake.scriptPath,
+    ytdlpTimeoutMs: 5000,
+    ytdlpMaxResolves: 3,
+    manifestCacheTtlMs: 0,
+  })
+  try {
+    fs.writeFileSync(fake.title, 'Old')
+    fs.writeFileSync(fake.release, '')
+    await refreshPlaylist(config, playlistId)
+    fs.rmSync(fake.release)
+    fs.writeFileSync(fake.title, 'New')
+    resetManifestCacheForTests()
+
+    // yt-dlp is held, so these can only come from disk.
+    const results = await Promise.all([
+      getManifestForClient(config, playlistId),
+      getManifestForClient(config, playlistId),
+    ])
+    for (const { manifest: restored } of results) {
+      assert.deepEqual(restored?.tracks, [{ position: 0, title: 'Old' }])
+    }
+
+    fs.writeFileSync(fake.release, '')
+    await refreshPlaylist(config, playlistId)
+    // One before the restart, one shared by both requests and the join above.
+    assert.equal(fake.calls(), 2)
+    fs.rmSync(fake.release)
+    const next = await getManifestForClient(config, playlistId)
+    assert.equal(next.manifest?.tracks[0].title, 'New')
+  } finally {
+    fs.writeFileSync(fake.release, '')
+    await refreshPlaylist(config, playlistId)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('relay warm-ups stop at the first bot detection', async () => {
+  const dir = tempDataDir()
+  const scriptPath = path.join(dir, 'fake-ytdlp.mjs')
+  const callsPath = path.join(dir, 'calls')
+  const entries = ['warm0000001', 'warm0000002', 'warm0000003'].map((id) => ({
+    id,
+    title: id,
+    duration: 3600,
+  }))
+  fs.writeFileSync(
+    scriptPath,
+    String.raw`#!/usr/bin/env node
+import fs from 'node:fs'
+if (process.argv.includes('--flat-playlist')) {
+  process.stdout.write(${JSON.stringify(JSON.stringify({ entries }))})
+} else {
+  fs.appendFileSync(${JSON.stringify(callsPath)}, 'called\n')
+  process.stderr.write("Sign in to confirm you're not a bot")
+  process.exit(1)
+}
+`,
+    { mode: 0o755 }
+  )
+  const config = baseConfig('pl-bot-warmup', {
+    dataDir: dir,
+    ytdlpPath: scriptPath,
+    ytdlpTimeoutMs: 5000,
+    vodDelivery: 'relay',
+  })
+  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  try {
+    await refreshPlaylist(config, 'pl-bot-warmup')
+    await vi.waitFor(() => {
+      const events = output.mock.calls.map(
+        ([line]) => parseLogRecord(line as string).event
+      )
+      assert.ok(events.includes('relay.warmup.paused'))
+    })
+    await refreshPlaylist(config, 'pl-bot-warmup')
+    assert.equal(fs.readFileSync(callsPath, 'utf8'), 'called\n')
+  } finally {
+    output.mockRestore()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

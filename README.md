@@ -11,6 +11,7 @@ The Playlist order is fetched from YouTube on demand. Each video's `position` ne
 - `yt-dlp` on PATH, or its executable path in `YTDLP_PATH`
 - `deno` on PATH as well when running locally and fetching YouTube data
 - `ffmpeg` for `proxy`, Live `proxy`, or VOD `relay` that muxes a separate audio rendition
+- With `PLACEHOLDER_PLAYLIST`, an `ffmpeg` with the `drawtext` filter and the Noto Sans CJK fonts in `/usr/share/fonts/opentype/noto` (Debian / Ubuntu `fonts-noto-cjk`)
 
 The Dockerfile bundles Node.js, Deno, ffmpeg, and the yt-dlp standalone binary.
 
@@ -67,6 +68,8 @@ cp config/playlists.json.example config/playlists.json
 | `GET`  | `/:playlistId/:position.mp4`        | Serves the video for the manifest position using the configured delivery mode                           |
 | `GET`  | `/:playlistId/random`               | Redirects (`302`) to the video of a random track in the current manifest                                |
 | `GET`  | `/video/:videoId`                   | Takes a YouTube video ID directly, without a Playlist. The trailing `.mp4` is optional                  |
+| `GET`  | `/placeholder/:sessionId/live.m3u8` | Returns the playlist of a placeholder session (`PLACEHOLDER_PLAYLIST`)                                  |
+| `GET`  | `/placeholder/:sessionId/:file`     | Returns a placeholder segment of a session                                                              |
 | `GET`  | `/live/:videoId/:file`              | Returns a Live / VOD relay playlist / segment for the given video ID                                    |
 | `GET`  | `/:playlistId/:position/live/:file` | Returns a Live / VOD relay playlist / segment via a Playlist position                                   |
 | `POST` | `/admin/refresh`                    | Refreshes all known Playlists                                                                           |
@@ -85,7 +88,7 @@ The manifest format is as follows. `tracks` is the current order on YouTube, but
 }
 ```
 
-Playlist data is fetched with yt-dlp on request and held in memory only for `MANIFEST_CACHE_TTL_MS`. The Playlist order and titles are not stored on disk. `data/` stores each Playlist's position mapping, generation, refresh state, and so on (`slots.json`), plus video data for the selected delivery mode.
+Playlist data is fetched with yt-dlp on request and is fresh for `MANIFEST_CACHE_TTL_MS`. After that, the manifest and random endpoints still answer at once with the previous data and refresh it in the background, so changes show from a later request. Only a Playlist that has never been fetched makes the request wait. `data/` stores each Playlist's position mapping, generation, refresh state, and so on (`slots.json`), the last fetched manifest including order and titles (`manifest.json`), plus video data for the selected delivery mode. Keep `DATA_DIR` on a persistent volume so that both survive a container recreation.
 
 If the first fetch fails and no manifest exists yet, `503` is returned. If a previously fetched manifest exists, it is still returned while refresh is failing. The random endpoint follows the same rules, and returns `404` when the Playlist has no tracks. If a position has not been assigned yet, the video endpoint refreshes the manifest and tries to resolve it.
 
@@ -117,6 +120,8 @@ Delivery is configured by mechanism per video kind, plus one failure policy.
 | `DELIVERY_FALLBACK`    | `none`, `youtube`            | `none`     | What to do when the chosen delivery fails: respond `502`, or `302` to YouTube        |
 | `VOD_BACKGROUND_CACHE` | `true`, `false`              | `false`    | With `VOD_DELIVERY=relay` only: serve a cached file, else download in the background |
 
+| `PLACEHOLDER_PLAYLIST` | `true`, `false` | `false` | With `VOD_DELIVERY=relay` only: do not make the player wait for a slow resolution |
+
 Any combination is accepted.
 
 | Mechanism  | Behavior                                                                                                                                                                  | Requirements                                            |
@@ -144,6 +149,29 @@ For VOD relay with a separate audio rendition, requesting a segment also starts 
 VOD `proxy` and the background cache serve a completed VOD cache before re-resolving the video information. Even after the TTL expires the stale file is served while it is refreshed in the background, and a failed refresh keeps the stale file. If a single video exceeds `MEDIA_CACHE_MAX_BYTES`, the download is treated as failed and the existing file is not replaced. During a download, the size limit passed to yt-dlp and monitoring of the temporary file stop an overrun. The temporary file may exceed the limit between monitoring intervals.
 
 VOD `proxy` and the background cache download video data to the server and serve it again. Cached files are limited to H.264 (AVC1) video with AAC (m4a) audio, because VRChat's player cannot decode VP9: a video without an AVC1 stream fails to download, and a downloaded file that is not H.264 (checked with `ffprobe`) is discarded. Cache entries written by earlier versions are not served and are replaced on the next download. Before operating them, check the rights to the content, the applicable terms of use, and the disk capacity and network bandwidth required.
+
+At most `YTDLP_MAX_CONCURRENT_RESOLVES` (default `3`) yt-dlp video resolutions run at once, the cookie retry included in the same slot. Further requests wait for a slot, in order and without a deadline or a queue limit. A waiting resolution is dropped once nobody wants it: its requests were closed, and no placeholder player has fetched its session for 30 seconds or the session expired. The warm-up of long videos after a Playlist refresh runs one at a time and only while no other resolution is running or waiting. Playlist listing and video downloads are not counted. Some failures are answered again without running yt-dlp: a removed or private video for 10 minutes, and a bot check or a timeout for 3 minutes when a viewer's request was waiting on it (a failed warm-up alone does not count). During that time a request gets the failure policy at once (`502`, or the YouTube redirect with `DELIVERY_FALLBACK=youtube`), without a placeholder session. Bot detection also pauses the warm-ups for 5 minutes.
+
+A restart or container recreation does not end playback of relayed content: the next request for a relayed playlist or VOD segment resolves the video again and rebuilds the relay, which can stall the player for as long as a resolution takes. The same happens after `LIVE_RELAY_IDLE_TTL_MS` of inactivity. **Known limitation:** placeholder sessions are not kept. One that was still resolving, or that had redirected a player to a live stream, answers `410` after a restart, and the URL has to be loaded again.
+
+## Placeholder playlist
+
+VRChat gives up resolving a video URL after about 20 seconds. With `PLACEHOLDER_PLAYLIST=true` and `VOD_DELIVERY=relay`, a `.mp4` (or `/video/:videoId`) request that would wait for resolution is answered at once with a `302` to a live HLS playlist: a silent progress screen first (title, three steps, the current retrieval stage), then the real content appended after `EXT-X-DISCONTINUITY` and closed with `EXT-X-ENDLIST`. It is off by default. The playback in the real VRChat client has not been verified.
+
+- It is meant for plain VODs, and is also shown while the kind of the video is not yet known. In parallel with yt-dlp, one request to YouTube's Innertube player API (3 s timeout, no cookies) checks this; concurrent requests for a video share it, and its answer is reused for 45 seconds. When the check cannot tell (for example on a YouTube bot check, however fast it fails), or has not answered within 1 second, a provisional placeholder starts anyway (the screen shows the video check as running) and yt-dlp decides: a VOD continues it, a live stream ends it with a notice (see below), and a failed resolution fails it. A later live answer from the check ends it the same way. Ended premieres and ended stream archives count as VOD. A check that says live, or a resolution that finishes first, behaves as before.
+- Cached resolutions and cached files are served as before.
+- A placeholder that turns out not to belong on the video (a late check or yt-dlp reports a live stream) is not closed with `EXT-X-ENDLIST`, which a player would take as the end of the video. It shows a notice for about 4 seconds, and 18 seconds after that was decided the session playlist stops answering with the playlist:
+  - A live stream with `LIVE_DELIVERY=relay` or `proxy` gets a `302` to `/video/:videoId`, and the player switches to the live stream by itself. In a Media Foundation test the live picture appeared about 2 seconds after the redirect with `relay` and about 22 seconds after it with `proxy`; the player kept requesting the session URL while watching, so restarting the server ends playback.
+  - With `LIVE_DELIVERY=redirect` it gets `410`, and the player stops with an error instead of finishing; loading the same URL again takes the normal path. Redirecting does not work here: the player cannot play the YouTube page and stays buffering. `404` and `503` made the player re-request the session playlist more than 100 times a second without recovering.
+- The screen shows the heading, the video title (one line, cut with `…` only when wider than 1100 px), three connected steps (done, running or waiting), one line naming what is happening, the running build's version and the elapsed time. The retrieval stages in that line follow the messages of `yt-dlp -v`; the authentication and signature stages occur only for the retry with cookies and have not been observed with valid cookies.
+- The background art of each step state and common segments with the heading only are generated by ffmpeg once at startup (60 segments of 2 seconds, 1280x720, under `LIVE_RELAY_OUT_DIR/_placeholder`). Until that succeeds the feature stays inactive.
+- A session encodes one two-second picture each time what it shows changes (stage, step, or the elapsed time, which advances in 10-second steps) and reuses it for the following segments without re-encoding. At most two pictures are encoded at once. When a new one takes more than 1.5 seconds or fails, the previous picture is used and the encode is tried again with a later segment; the common segment appears only while the session has no picture yet.
+- While resolving, the playlist gains one segment every 2 seconds; content starts a few seconds after resolution completes because three segments are published ahead.
+- **Known limitation:** with a Media Foundation player, once more than about 200 to 240 seconds of content follows the placeholder, the duration is not picked up and seeking goes to the wrong place.
+- A session that has not resolved within 120 seconds (time spent waiting for a resolution slot included), or whose resolution fails, ends with the placeholder only. `DELIVERY_FALLBACK` cannot apply to that request. The next request for that video gets a new session at once, without waiting for yt-dlp (unless the resolution is held back, see the delivery notes above); with `DELIVERY_FALLBACK=youtube` it gets the `302` to YouTube at once instead, until the failed session expires.
+- A client that joined a session keeps being sent to it until 5 seconds after it settles, because players re-request the `.mp4` URL while reloading a live playlist. Clients are told apart by IP address, so set `TRUST_PROXY` correctly behind a reverse proxy.
+- At most 20 sessions are kept; at the limit the oldest failed one is dropped, and if there is none the request takes the normal path. A finished session is removed after being idle for `LIVE_RELAY_IDLE_TTL_MS` (at least 60 seconds).
+- Clients that request after a session has settled get the real playlist without the placeholder, so their timeline is shifted by the placeholder length relative to the others.
 
 ## Reverse proxy
 

@@ -4,9 +4,13 @@ import path from 'node:path'
 import type { AppConfig } from './config'
 import { attr, fetchAvc1Master, toHttpsUrl } from './hls-filter'
 import { logger } from './logger'
+import { padContinuity } from './ts-continuity'
 
 /** VOD relay playlist file name (served by the same route as live). */
 const PLAYLIST_FILE_NAME = 'live.m3u8'
+
+/** Keeps B-frame DTS non-negative, so ffmpeg never shifts the first segment alone. */
+const TIMESTAMP_BASE_SECONDS = 1
 
 /** Time allowed to fetch and mux one segment. */
 const SEGMENT_TIMEOUT_MS = 30_000
@@ -87,7 +91,6 @@ export function parseMediaPlaylist(
 
 /**
  * Builds a complete VOD playlist (with `#EXT-X-ENDLIST`) from the video segment durations.
- * Segments are muxed individually so continuity counters aren't contiguous; discontinuity is declared on all but the first.
  */
 export function buildVodPlaylist(segments: { duration: number }[]): string {
   const target = Math.ceil(Math.max(...segments.map((s) => s.duration)))
@@ -98,7 +101,6 @@ export function buildVodPlaylist(segments: { duration: number }[]): string {
     '#EXT-X-MEDIA-SEQUENCE:0',
     '#EXT-X-PLAYLIST-TYPE:VOD',
     ...segments.flatMap((s, i) => [
-      ...(i === 0 ? [] : ['#EXT-X-DISCONTINUITY']),
       `#EXTINF:${s.duration.toFixed(3)},`,
       `seg${String(i)}.ts`,
     ]),
@@ -215,13 +217,15 @@ async function produceSegment(
       '-f',
       'mpegts',
       '-output_ts_offset',
-      state.videoStarts[k].toFixed(3),
+      (TIMESTAMP_BASE_SECONDS + state.videoStarts[k]).toFixed(3),
       '-muxdelay',
       '0',
       '-muxpreload',
       '0',
       `${file}.tmp`,
     ])
+    const muxed = await fs.promises.readFile(`${file}.tmp`)
+    await fs.promises.writeFile(`${file}.tmp`, padContinuity(muxed))
     await fs.promises.rename(`${file}.tmp`, file)
     const { size } = await fs.promises.stat(file)
     state.bytes += size
@@ -363,6 +367,11 @@ export function getVodRelay(
   return { outDir: state.outDir, playlistFileName: PLAYLIST_FILE_NAME }
 }
 
+/** Video segment durations (s) of an existing VOD relay, in segment order. */
+export function getVodRelayDurations(videoId: string): number[] | null {
+  return vods.get(videoId)?.video.segments.map((s) => s.duration) ?? null
+}
+
 /** Updates the last access time of a videoId's VOD relay. */
 export function touchVodRelay(videoId: string): void {
   const state = vods.get(videoId)
@@ -502,6 +511,10 @@ export async function ensureVodRelay(
     operation: 'relay.vod.preparation',
     operation_id: operationId,
     segment_count: state.video.segments.length,
+    content_seconds:
+      Math.round(
+        state.video.segments.reduce((sum, s) => sum + s.duration, 0) * 1000
+      ) / 1000,
     duration_ms: Math.round(performance.now() - startedAt),
   })
   return { outDir, playlistFileName: PLAYLIST_FILE_NAME }

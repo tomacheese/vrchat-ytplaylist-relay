@@ -18,7 +18,12 @@ import type { AppConfig } from '../src/config'
 import { ensureLiveRelay, liveRelayDirFor } from '../src/live-relay'
 import { resolveVideoInfo } from '../src/live-resolve'
 import { buildManifest, persistSlotState } from '../src/manifest-store'
+import {
+  resetPlaceholderForTests,
+  placeholderMediaDir,
+} from '../src/placeholder'
 import { primeManifestCacheForTests } from '../src/refresh'
+import { checkVod } from '../src/vod-check'
 
 /** Parses a JSON log line as an object so field assertions can use it. */
 function parseLogRecord(line: string): Record<string, unknown> {
@@ -36,6 +41,7 @@ vi.mock('../src/live-resolve', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/live-resolve')>()
   return { ...actual, resolveVideoInfo: vi.fn() }
 })
+vi.mock('../src/vod-check', () => ({ checkVod: vi.fn() }))
 vi.mock('../src/live-relay', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/live-relay')>()
   return { ...actual, ensureLiveRelay: vi.fn() }
@@ -70,6 +76,7 @@ const config: AppConfig = {
   ytdlpPath: 'yt-dlp',
   defaultMaxSlots: 100,
   ytdlpTimeoutMs: 1000,
+  ytdlpMaxResolves: 3,
   ytdlpPotBaseUrl: null,
   ytdlpCookiesFile: null,
   ytdlpCookiesTimeoutMs: 35_000,
@@ -81,6 +88,7 @@ const config: AppConfig = {
   liveDelivery: 'redirect',
   deliveryFallback: 'none',
   vodBackgroundCache: false,
+  placeholderPlaylist: false,
   liveRelayOutDir: '',
   liveRelayIdleTtlMs: 5 * 60 * 1000,
   liveRelayMaxBytes: 10 * 1024 * 1024 * 1024,
@@ -355,6 +363,20 @@ test('GET /:playlistId/:position/live/:file returns 404 when the live-relay file
     assert.ok(record)
     assert.equal(record.route, '/:playlistId/:position/live/:file')
     assert.equal(record.status_code, 404)
+  } finally {
+    output.mockRestore()
+  }
+})
+
+test('a failed relay request logs which video it was for', async () => {
+  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  try {
+    const res = await fetch(`${baseUrl}/live/abcdefghijk/other.ts`)
+    assert.equal(res.status, 404)
+    const record = output.mock.calls
+      .map(([line]) => parseLogRecord(line as string))
+      .find((entry) => entry.event === 'http.request.completed')
+    assert.equal(record?.video_id, 'abcdefghijk')
   } finally {
     output.mockRestore()
   }
@@ -1656,6 +1678,7 @@ test('GET /:playlistId/:position.mp4 triggers a refresh fallback when slot state
     // fallback is invoked, so whether it succeeds does not matter).
     ytdlpPath: 'yt-dlp-does-not-exist',
     ytdlpTimeoutMs: 1000,
+    ytdlpMaxResolves: 3,
   }
   const app = createApp(coldConfig)
   let coldServer: Server | undefined
@@ -1708,6 +1731,7 @@ test('GET /:playlistId/manifest.json accepts any playlistId when the allowlist i
     // Make it fail immediately without launching a real yt-dlp (the goal is to verify only the allowlist behavior).
     ytdlpPath: 'yt-dlp-does-not-exist',
     ytdlpTimeoutMs: 1000,
+    ytdlpMaxResolves: 3,
   }
   const app = createApp(openConfig)
   let openServer: Server | undefined
@@ -2087,4 +2111,191 @@ describe('VOD proxy and the background cache', () => {
 
     assert.equal(fs.existsSync(cacheDir), false)
   })
+})
+
+describe('placeholder playlist', () => {
+  const get = (route: string): Promise<Response> =>
+    fetch(`${baseUrl}${route}`, { redirect: 'manual' })
+  const text = async (route: string): Promise<string> => {
+    const res = await get(route)
+    return res.text()
+  }
+  const status = async (route: string): Promise<number> => {
+    const res = await get(route)
+    return res.status
+  }
+  const vodInfo = {
+    isLive: false,
+    hlsMasterManifestUrl: 'https://example.test/v.m3u8',
+    hlsIsMaster: false,
+  }
+  // Copied per test: the suite-level beforeAll fills in the directories after collection.
+  let original: AppConfig
+
+  beforeEach(() => {
+    original = { ...config }
+    Object.assign(config, {
+      vodDelivery: 'relay',
+      placeholderPlaylist: true,
+      deliveryFallback: 'youtube',
+    })
+    resetPlaceholderForTests(true)
+    vi.mocked(checkVod).mockReset().mockResolvedValue({ title: 'A title' })
+  })
+
+  afterEach(() => {
+    Object.assign(config, original)
+    resetPlaceholderForTests(false)
+  })
+
+  test('is not consulted when disabled or when VOD delivery is not relay', async () => {
+    for (const override of [
+      { placeholderPlaylist: false },
+      { vodDelivery: 'redirect' as const, liveDelivery: 'relay' as const },
+    ]) {
+      Object.assign(config, override)
+      vi.mocked(resolveVideoInfo).mockResolvedValue(vodInfo)
+      const res = await get('/video/abcdefghijk.mp4')
+      assert.equal(res.status, 302)
+      assert.ok(!res.headers.get('location')?.startsWith('/placeholder/'))
+    }
+    assert.equal(vi.mocked(checkVod).mock.calls.length, 0)
+  })
+
+  test('answers a slow VOD with a session and keeps the client on it', async () => {
+    const resolution = Promise.withResolvers<typeof vodInfo>()
+    vi.mocked(resolveVideoInfo).mockReturnValue(resolution.promise)
+
+    const res = await get('/video/abcdefghijk.mp4')
+    const location = res.headers.get('location') ?? ''
+    assert.equal(res.status, 302)
+    assert.match(location, /^\/placeholder\/[\w-]+\/live\.m3u8$/)
+
+    const playlist = await get(location)
+    assert.equal(
+      playlist.headers.get('content-type')?.split(';', 1)[0],
+      'application/vnd.apple.mpegurl'
+    )
+    const body = await playlist.text()
+    assert.ok(body.includes(location.replace('live.m3u8', 'seg0.ts')))
+
+    resolution.reject(new Error('yt-dlp failed'))
+    const again = await get('/video/abcdefghijk.mp4')
+    assert.equal(again.headers.get('location'), location)
+    const ended = await text(location)
+    assert.ok(ended.includes('#EXT-X-ENDLIST'))
+  })
+
+  test('after a failure another client gets the YouTube fallback', async () => {
+    const resolution = Promise.withResolvers<typeof vodInfo>()
+    vi.mocked(resolveVideoInfo).mockReturnValueOnce(resolution.promise)
+    await get('/video/abcdefghijk.mp4')
+    resolution.reject(new Error('yt-dlp failed'))
+
+    vi.mocked(resolveVideoInfo).mockRejectedValue(new Error('yt-dlp failed'))
+    const res = await fetch(`${baseUrl}/video/abcdefghijk.mp4`, {
+      redirect: 'manual',
+      headers: { 'X-Forwarded-For': '203.0.113.9' },
+    })
+    assert.equal(
+      res.headers.get('location'),
+      'https://www.youtube.com/watch?v=abcdefghijk'
+    )
+  })
+
+  test('a retry after a failure gets a new session without waiting for yt-dlp', async () => {
+    config.deliveryFallback = 'none'
+    const first = Promise.withResolvers<typeof vodInfo>()
+    vi.mocked(resolveVideoInfo).mockReturnValueOnce(first.promise)
+    const before = await get('/video/abcdefghijk.mp4')
+    first.reject(new Error('yt-dlp failed'))
+
+    vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
+    const res = await fetch(`${baseUrl}/video/abcdefghijk.mp4`, {
+      redirect: 'manual',
+      headers: { 'X-Forwarded-For': '203.0.113.9' },
+    })
+    const location = res.headers.get('location') ?? ''
+    assert.ok(location.startsWith('/placeholder/'))
+    assert.notEqual(location, before.headers.get('location'))
+  })
+
+  test('a live stream behind a slow check gets an error, then the live delivery', async () => {
+    vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
+    const check = Promise.withResolvers<'live'>()
+    vi.mocked(checkVod).mockReturnValue(check.promise)
+    const res = await get('/video/abcdefghijk.mp4')
+    const location = res.headers.get('location') ?? ''
+    assert.ok(location.startsWith('/placeholder/'))
+
+    check.resolve('live')
+    // Lets the session take the answer before the clock moves.
+    await new Promise((resolve) => setImmediate(resolve))
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() + 18_000)
+    assert.equal(await status(location), 410)
+    vi.useRealTimers()
+
+    vi.mocked(resolveVideoInfo).mockResolvedValue({ ...vodInfo, isLive: true })
+    config.liveDelivery = 'redirect'
+    const again = await get('/video/abcdefghijk.mp4')
+    assert.equal(
+      again.headers.get('location'),
+      'https://www.youtube.com/watch?v=abcdefghijk'
+    )
+  })
+
+  test('a live stream with a live relay delivery is redirected without reconnecting', async () => {
+    config.liveDelivery = 'relay'
+    vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
+    const check = Promise.withResolvers<'live'>()
+    vi.mocked(checkVod).mockReturnValue(check.promise)
+    const res = await get('/video/abcdefghijk.mp4')
+    const location = res.headers.get('location') ?? ''
+
+    check.resolve('live')
+    await new Promise((resolve) => setImmediate(resolve))
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() + 18_000)
+    const switched = await get(location)
+    vi.useRealTimers()
+    assert.equal(switched.status, 302)
+    assert.equal(switched.headers.get('location'), '/video/abcdefghijk')
+
+    vi.mocked(resolveVideoInfo).mockResolvedValue({ ...vodInfo, isLive: true })
+    const live = await get('/video/abcdefghijk')
+    assert.equal(live.headers.get('location'), vodInfo.hlsMasterManifestUrl)
+    config.liveDelivery = 'redirect'
+  })
+
+  test('serves listed segments only, falling back to the common one', async () => {
+    vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
+    const dir = placeholderMediaDir(config)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'ph0.ts'), 'common segment')
+    const res = await get('/video/abcdefghijk.mp4')
+    const location = res.headers.get('location') ?? ''
+    const base = location.replace('live.m3u8', '')
+
+    // No art for ffmpeg to read, so rendering fails and the common segment is served.
+    assert.equal(await text(`${base}seg0.ts`), 'common segment')
+    assert.equal(await status(`${base}seg3.ts`), 404)
+    assert.equal(await status(`${base}title.txt`), 404)
+    assert.equal(await status('/placeholder/unknown/seg0.ts'), 404)
+    // A redirected player keeps polling, and 404 would make it loop.
+    assert.equal(await status('/placeholder/unknown/live.m3u8'), 410)
+  })
+})
+
+test('a relay request without a relay rebuilds it before answering', async () => {
+  const videoId = 'rebuild0001'
+  vi.mocked(ensureLiveRelay).mockImplementation(() => {
+    const dir = liveRelayDirFor(config, videoId)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'live.m3u8'), '#EXTM3U\n')
+    return Promise.resolve({ outDir: dir, playlistFileName: 'live.m3u8' })
+  })
+  const res = await fetch(`${baseUrl}/live/${videoId}/live.m3u8`)
+  assert.equal(res.status, 200)
+  assert.equal(vi.mocked(ensureLiveRelay).mock.calls[0][1], videoId)
 })

@@ -22,8 +22,8 @@ export interface YtdlpFlatEntry {
 /**
  * Per-playlist Position Pool state the backend persists to disk.
  *
- * It does not include the playlist's actual contents such as track order and titles. Those are fetched
- * with yt-dlp on each client request and kept only in an in-memory TTL cache (see {@link module:refresh}).
+ * It does not include the playlist's track order and titles, which are saved separately as the last
+ * fetched Manifest (`manifest.json`, see {@link module:refresh}).
  * Only what must stay immutable so the meaning of Redirect Pool URLs never changes is persisted here:
  * the videoId <-> slot mapping, and the generation clients use to detect changes.
  */

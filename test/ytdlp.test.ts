@@ -11,6 +11,7 @@ import {
   YtdlpError,
 } from '../src/ytdlp'
 import { logger } from '../src/logger'
+import { getResolveProgress } from '../src/resolve-progress'
 import { probeVideoCodec } from '../src/video-probe'
 
 vi.mock('../src/video-probe', () => ({
@@ -711,4 +712,45 @@ test('downloadVideo treats a probe failure as a download failure', async () => {
   )
 
   assert.equal(fs.existsSync(destPath), false)
+})
+
+test('resolveVideoJson records progress per attempt and keeps debug lines out of errors', async () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-ytdlp-progress-'))
+  const scriptPath = path.join(tempDir, 'fake-ytdlp.mjs')
+  const cookiesFile = path.join(tempDir, 'cookies.txt')
+  fs.writeFileSync(cookiesFile, 'cookie')
+  fs.writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env node
+const cookies = process.argv.includes('--cookies')
+if (!process.argv.includes('-v')) process.exit(2)
+process.stderr.write('[debug] noise\\n[youtube] x: Downloading webpage\\n')
+if (!cookies) {
+  process.stderr.write('ERROR: blocked')
+  process.exit(1)
+}
+process.stderr.write('[youtube] x: Downloading tv player API JSON\\n')
+process.stdout.write('{}')
+`,
+    { mode: 0o755 }
+  )
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+  vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+
+  await resolveVideoJson('abcdefghijk', {
+    ytdlpPath: scriptPath,
+    timeoutMs: 10_000,
+    cookiesFile,
+    trackProgress: true,
+  })
+
+  assert.deepEqual(getResolveProgress('abcdefghijk'), {
+    cookies: true,
+    stage: 'auth',
+  })
+  const fields = warn.mock.calls[0][2] as { error: YtdlpError }
+  assert.equal(
+    fields.error.stderr,
+    '[youtube] x: Downloading webpage\nERROR: blocked'
+  )
 })

@@ -63,11 +63,13 @@ test('resolveVideoInfo runs yt-dlp only once for repeated calls within the cache
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
   await resolveVideoInfo('v1', {
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(readAttemptCount(countPath), 1)
@@ -86,6 +88,7 @@ test('resolveVideoInfo shares an in-flight yt-dlp lookup for concurrent calls', 
         ytdlpPath: scriptPath,
         timeoutMs: 5000,
         cacheTtlMs: 60_000,
+        maxConcurrent: 3,
       })
     )
   )
@@ -103,6 +106,7 @@ test('resolveVideoInfo reports isLive: true when yt-dlp reports is_live: true', 
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(info.isLive, true)
@@ -118,6 +122,7 @@ test('resolveVideoInfo reports isLive: false when is_live is absent', async () =
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(info.isLive, false)
@@ -146,6 +151,7 @@ test('resolveVideoInfo picks the first m3u8_native manifest_url when multiple fo
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(
@@ -175,6 +181,7 @@ test('resolveVideoInfo picks the AVC1 variant url when it is the only candidate'
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(
@@ -218,6 +225,7 @@ test('resolveVideoInfo picks the highest-height AVC1 variant even when a VP9 var
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(
@@ -254,6 +262,7 @@ test('resolveVideoInfo keeps the first-seen AVC1 variant when two share the same
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(
@@ -292,6 +301,7 @@ test('resolveVideoInfo skips an audio-less AVC1 variant in favor of a lower-heig
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(
@@ -319,6 +329,7 @@ test('resolveVideoInfo falls back to manifest_url when an AVC1 format is missing
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(
@@ -348,6 +359,7 @@ test('resolveVideoInfo falls back to manifest_url when no AVC1 variant is presen
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(
@@ -366,6 +378,7 @@ test('resolveVideoInfo returns hlsMasterManifestUrl: null when no m3u8_native fo
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(info.hlsMasterManifestUrl, null)
@@ -382,6 +395,7 @@ test('resolveVideoInfo propagates failures and does not cache them (retries yt-d
       ytdlpPath: scriptPath,
       timeoutMs: 5000,
       cacheTtlMs: 60_000,
+      maxConcurrent: 3,
     })
   )
   await assert.rejects(
@@ -389,6 +403,7 @@ test('resolveVideoInfo propagates failures and does not cache them (retries yt-d
       ytdlpPath: scriptPath,
       timeoutMs: 5000,
       cacheTtlMs: 60_000,
+      maxConcurrent: 3,
     })
   )
 
@@ -419,6 +434,7 @@ test('resolveVideoInfo flags hlsIsMaster for VOD AVC1 variants that carry no aud
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(info.hlsMasterManifestUrl, MASTER_URL)
@@ -447,6 +463,7 @@ test('resolveVideoInfo does not flag hlsIsMaster when the master has no AVC1 var
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(info.hlsMasterManifestUrl, MASTER_URL)
@@ -475,6 +492,7 @@ test('resolveVideoInfo does not flag hlsIsMaster when a muxed AVC1 variant is se
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 60_000,
+    maxConcurrent: 3,
   })
 
   assert.equal(
@@ -503,6 +521,7 @@ process.stdout.write(JSON.stringify({ is_live: false, formats }))
     ytdlpPath: scriptPath,
     timeoutMs: 5000,
     cacheTtlMs: 1000,
+    maxConcurrent: 3,
     cookiesFile,
   })
   assert.equal(info.hlsMasterManifestUrl, 'https://example.com/master.m3u8')

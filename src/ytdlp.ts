@@ -3,6 +3,11 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { logger } from './logger'
+import {
+  finishResolveAttempt,
+  observeResolveLine,
+  startResolveAttempt,
+} from './resolve-progress'
 import type { YtdlpFlatEntry } from './types'
 import { probeVideoCodec } from './video-probe'
 
@@ -24,6 +29,8 @@ export interface RunYtdlpOptions {
   timeoutMs: number
   /** Base URL of the bgutil PO Token provider; when set, yt-dlp is told to use it for PO Tokens. */
   potBaseUrl?: string | null
+  /** For video resolution: record its progress (`resolve-progress.ts`). */
+  trackProgress?: boolean
   /**
    * Netscape cookies file. While it exists and is non-empty, a failed run is retried once with `--cookies`.
    */
@@ -174,7 +181,8 @@ function spawnYtdlp(
   options: RunYtdlpOptions,
   contextLabel: string,
   operationId: string,
-  outputLimit?: OutputLimit
+  outputLimit?: OutputLimit,
+  onStderrLine?: (line: string) => void
 ): Promise<SpawnResult> {
   const startedAt = performance.now()
   const [targetType, targetId] = contextLabel.split(' ', 2)
@@ -251,8 +259,19 @@ function spawnYtdlp(
     child.stdout.on('data', (chunk: Buffer) => {
       stdout += chunk.toString('utf8')
     })
+    let partialLine = ''
     child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8')
+      if (!onStderrLine) {
+        stderr += chunk.toString('utf8')
+        return
+      }
+      const lines = (partialLine + chunk.toString('utf8')).split('\n')
+      partialLine = lines.pop() ?? ''
+      for (const line of lines) {
+        onStderrLine(line)
+        // `-v` debug lines would bury the real error in logs.
+        if (!line.startsWith('[debug]')) stderr += `${line}\n`
+      }
     })
 
     child.on('error', (err) => {
@@ -280,6 +299,7 @@ function spawnYtdlp(
     child.on('close', (code) => {
       if (settled) return
       settled = true
+      stderr += partialLine
       clearTimeout(timer)
       if (sizeMonitor) clearInterval(sizeMonitor)
 
@@ -343,8 +363,31 @@ async function runYtdlp(
   args: string[],
   options: RunYtdlpOptions,
   contextLabel: string,
-  outputLimit?: OutputLimit
+  outputLimit?: OutputLimit,
+  progressVideoId?: string
 ): Promise<SpawnResult> {
+  // With `-j`, `-v` sends the step messages to stderr and leaves stdout as JSON.
+  if (progressVideoId !== undefined) args = ['-v', ...args]
+  const observer = (cookies: boolean): ((line: string) => void) | undefined => {
+    if (progressVideoId === undefined) return undefined
+    startResolveAttempt(progressVideoId, cookies)
+    return (line) => {
+      observeResolveLine(progressVideoId, line)
+    }
+  }
+  /** Logs the timing of a tracked attempt once it ends, however it ends. */
+  const timed = async (run: Promise<SpawnResult>): Promise<SpawnResult> => {
+    if (progressVideoId === undefined) return run
+    try {
+      const result = await run
+      finishResolveAttempt(progressVideoId, 'ok')
+      return result
+    } catch (error) {
+      const timedOut = error instanceof YtdlpError && error.code === 'ETIMEDOUT'
+      finishResolveAttempt(progressVideoId, timedOut ? 'timeout' : 'failed')
+      throw error
+    }
+  }
   // tv_samsung makes resolution slow enough to hit the timeout.
   // yt-dlp keeps only the last `youtube:` value, so all youtube args share one.
   let youtubeArgs = 'youtube:player_client=default,-tv_samsung'
@@ -359,12 +402,15 @@ async function runYtdlp(
   extractorArgs.push('--extractor-args', youtubeArgs)
   const operationId = logger.newOperationId()
   try {
-    return await spawnYtdlp(
-      [...extractorArgs, ...args],
-      options,
-      contextLabel,
-      operationId,
-      outputLimit
+    return await timed(
+      spawnYtdlp(
+        [...extractorArgs, ...args],
+        options,
+        contextLabel,
+        operationId,
+        outputLimit,
+        observer(false)
+      )
     )
   } catch (error) {
     const { cookiesFile } = options
@@ -405,18 +451,21 @@ async function runYtdlp(
         error,
       }
     )
-    return await spawnYtdlp(
-      [...extractorArgs, '--cookies', cookiesFile, ...args],
-      {
-        ...options,
-        timeoutMs: Math.min(
-          options.cookiesTimeoutMs ?? options.timeoutMs,
-          options.timeoutMs
-        ),
-      },
-      contextLabel,
-      logger.newOperationId(),
-      outputLimit
+    return await timed(
+      spawnYtdlp(
+        [...extractorArgs, '--cookies', cookiesFile, ...args],
+        {
+          ...options,
+          timeoutMs: Math.min(
+            options.cookiesTimeoutMs ?? options.timeoutMs,
+            options.timeoutMs
+          ),
+        },
+        contextLabel,
+        logger.newOperationId(),
+        outputLimit,
+        observer(true)
+      )
     ).catch((cookieError: unknown) => {
       if (cookieError instanceof YtdlpError && error instanceof YtdlpError) {
         throw new YtdlpError(
@@ -488,7 +537,13 @@ export async function resolveVideoJson(
   const url = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`
   const args = ['-j', '--no-playlist', '--js-runtimes', 'deno', url]
 
-  const { stdout, stderr } = await runYtdlp(args, options, `video ${videoId}`)
+  const { stdout, stderr } = await runYtdlp(
+    args,
+    options,
+    `video ${videoId}`,
+    undefined,
+    options.trackProgress ? videoId : undefined
+  )
 
   try {
     return JSON.parse(stdout) as unknown
@@ -498,6 +553,32 @@ export async function resolveVideoJson(
       stderr
     )
   }
+}
+
+/** How long background work pauses after bot detection. ponytail: fixed 5 minutes, make it an env var if it needs to vary. */
+export const BOT_DETECTION_COOLDOWN_MS = 5 * 60 * 1000
+
+/**
+ * Whether the yt-dlp stderr shows a block by YouTube's bot detection.
+ * This is a temporary IP block rather than a per-video problem, so background work pauses instead of retrying.
+ */
+export function isBotDetectionError(err: unknown): boolean {
+  return (
+    err instanceof YtdlpError &&
+    /Sign in to confirm you.re not a bot/.test(err.stderr)
+  )
+}
+
+/** Whether the yt-dlp stderr shows a video-unavailable error that retrying will not fix. */
+export function isPermanentVideoError(err: unknown): boolean {
+  return (
+    err instanceof YtdlpError &&
+    // YouTube words its rate limit as "Video unavailable ... try again later".
+    !/try again later|rate-limited/.test(err.stderr) &&
+    /Video unavailable|Private video|This video is unavailable|This video has been removed/.test(
+      err.stderr
+    )
+  )
 }
 
 /** Options for {@link downloadVideo}. */
