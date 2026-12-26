@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, test, vi } from 'vitest'
 import { loadConfig } from '../src/config'
 import { ensureLiveRelay } from '../src/live-relay'
-import { hasFreshResolution } from '../src/live-resolve'
+import { hasFreshResolution, isResolutionHeld } from '../src/live-resolve'
 import type { ResolvedVideoInfo } from '../src/live-resolve'
 import { ResolveAbandonedError } from '../src/resolve-queue'
 import { triggerBackgroundDownload } from '../src/media-cache'
@@ -31,7 +31,10 @@ vi.mock('node:child_process', async (importOriginal) => ({
   spawn: vi.fn(),
 }))
 vi.mock('../src/live-relay', () => ({ ensureLiveRelay: vi.fn() }))
-vi.mock('../src/live-resolve', () => ({ hasFreshResolution: vi.fn() }))
+vi.mock('../src/live-resolve', () => ({
+  hasFreshResolution: vi.fn(),
+  isResolutionHeld: vi.fn(),
+}))
 vi.mock('../src/media-cache', () => ({ triggerBackgroundDownload: vi.fn() }))
 vi.mock('../src/vod-check', () => ({ checkVod: vi.fn() }))
 // Measuring needs the font, which is only installed in the image.
@@ -707,4 +710,17 @@ test('a session is awaited only while its player keeps fetching it', async () =>
   // Given up, not failed: the next request is treated as new.
   assert.equal(sessionPlaylist(config, id, 'a'), null)
   assert.equal(recentlyFailed(config, 'abcdefghijk'), false)
+})
+
+test('gives no session while the resolution is held back, even after a failed one', async () => {
+  vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
+  const resolution = deferred()
+  const request = (next = deferred().promise): Promise<string | null> =>
+    choosePlaceholder(config, 'abcdefghijk', 'a', next)
+  assert.ok(await request(resolution.promise))
+  resolution.reject(new Error('timed out'))
+  await vi.advanceTimersByTimeAsync(0)
+
+  vi.mocked(isResolutionHeld).mockReturnValue(true)
+  assert.equal(await request(), null)
 })

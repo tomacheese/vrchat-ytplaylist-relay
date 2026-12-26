@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { beforeEach, describe, test, vi } from 'vitest'
-import { clearResolveCache, resolveVideoInfo } from '../src/live-resolve'
+import {
+  clearResolveCache,
+  isResolutionHeld,
+  resolveVideoInfo,
+} from '../src/live-resolve'
 import { ResolveAbandonedError } from '../src/resolve-queue'
 import { YtdlpError, resolveVideoJson } from '../src/ytdlp'
 
@@ -123,6 +127,34 @@ describe('failed resolutions', () => {
     await fail()
     assert.equal(runs(), 2)
     vi.useRealTimers()
+  })
+
+  test.each([
+    ['a bot check', "Sign in to confirm you're not a bot", undefined],
+    ['a timeout', '', 'ETIMEDOUT'],
+  ])('does not hold %s of a warm-up', async (_name, stderr, code) => {
+    failing(stderr, code)
+    await assert.rejects(resolve('failed', true))
+    assert.equal(isResolutionHeld('failed'), false)
+    await fail()
+    assert.equal(runs(), 2)
+  })
+
+  test('holds a warm-up failure that a viewer had joined', async () => {
+    const run = Promise.withResolvers<unknown>()
+    vi.mocked(resolveVideoJson).mockReset().mockReturnValue(run.promise)
+    const warmup = assert.rejects(resolve('failed', true))
+    const viewer = assert.rejects(resolve('failed'))
+    await finish('none')
+    run.reject(new YtdlpError('yt-dlp failed', '', 'ETIMEDOUT'))
+    await Promise.all([warmup, viewer])
+    assert.equal(isResolutionHeld('failed'), true)
+  })
+
+  test('holds a removed video found by a warm-up', async () => {
+    failing('ERROR: Video unavailable')
+    await assert.rejects(resolve('failed', true))
+    assert.equal(isResolutionHeld('failed'), true)
   })
 
   test.each([

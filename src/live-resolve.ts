@@ -37,10 +37,14 @@ interface CacheEntry {
  * Within the TTL yt-dlp is not re-run, limiting yt-dlp load from frequently hit positions in mixed modes.
  */
 const resolveCache = new Map<string, CacheEntry>()
-interface InFlight {
-  promise: Promise<ResolvedVideoInfo>
+interface Callers {
   /** One per caller; the run is given up once all of them answer false while it is queued. */
   interest: (() => boolean)[]
+  /** True once a caller is not a background one. */
+  viewer: boolean
+}
+interface InFlight extends Callers {
+  promise: Promise<ResolvedVideoInfo>
 }
 const inFlightResolutions = new Map<string, InFlight>()
 /** Failures that running yt-dlp again soon would repeat, so requests get them without a slot. */
@@ -158,8 +162,8 @@ function extractHlsMasterManifestUrl(
  *
  * Repeated calls for one videoId within `cacheTtlMs` run yt-dlp once. If yt-dlp fails, the error
  * propagates and nothing is cached, so a transient error doesn't keep returning 502 for long. The
- * exceptions fail again without running yt-dlp: a removed or private video for 10 minutes, a bot
- * check or a timeout for 3.
+ * exceptions fail again without running yt-dlp: a removed or private video for 10 minutes, and for 3
+ * a bot check or a timeout that a viewer (not only a background caller) was waiting on.
  *
  * At most `maxConcurrent` runs happen at once; further calls wait. Pass `background` when no viewer
  * is waiting for the result, and `wanted` when the caller can stop waiting: a queued run that no
@@ -187,15 +191,18 @@ export async function resolveVideoInfo(
   const inFlight = inFlightResolutions.get(videoId)
   if (inFlight) {
     inFlight.interest.push(wanted)
-    if (!background) promoteResolve(videoId)
+    if (!background) {
+      inFlight.viewer = true
+      promoteResolve(videoId)
+    }
     return inFlight.promise
   }
 
-  const interest = [wanted]
+  const callers: Callers = { interest: [wanted], viewer: !background }
   const slot = {
     limit,
     background,
-    wanted: () => interest.some((isWanted) => isWanted()),
+    wanted: () => callers.interest.some((isWanted) => isWanted()),
     // At once, so that a caller arriving next starts a new run instead of joining this one.
     onDrop: () => {
       inFlightResolutions.delete(videoId)
@@ -220,12 +227,15 @@ export async function resolveVideoInfo(
     resolveCache.set(videoId, { info, fetchedAt: Date.now() })
     return info
   })()
-  inFlightResolutions.set(videoId, { promise, interest })
+  // The same object, so that callers joining later are seen.
+  const entry: InFlight = Object.assign(callers, { promise })
+  inFlightResolutions.set(videoId, entry)
   try {
     return await promise
   } catch (error) {
     const holdMs = failureHoldMs(error)
-    if (holdMs > 0) {
+    // A warm-up's trouble must not keep a viewer from trying; a removed video is gone for both.
+    if (holdMs > 0 && (callers.viewer || isPermanentVideoError(error))) {
       heldFailures.set(videoId, { until: Date.now() + holdMs, error })
     }
     throw error
@@ -243,6 +253,12 @@ export function hasFreshResolution(
 ): boolean {
   const cached = resolveCache.get(videoId)
   return cached !== undefined && Date.now() - cached.fetchedAt < cacheTtlMs
+}
+
+/** Whether `resolveVideoInfo` would fail with an earlier error without running yt-dlp. */
+export function isResolutionHeld(videoId: string): boolean {
+  const held = heldFailures.get(videoId)
+  return held !== undefined && Date.now() < held.until
 }
 
 /** For tests: clears the cache. */

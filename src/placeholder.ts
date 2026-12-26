@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { AppConfig } from './config'
 import { ensureLiveRelay } from './live-relay'
-import { hasFreshResolution } from './live-resolve'
+import { hasFreshResolution, isResolutionHeld } from './live-resolve'
 import type { ResolvedVideoInfo } from './live-resolve'
 import { ResolveAbandonedError } from './resolve-queue'
 import { logger } from './logger'
@@ -688,7 +688,8 @@ function confirmSession(
  * Decides whether a request that would wait for `resolution` gets a placeholder session instead.
  * Returns the session ID, or null for the normal flow. A resolution that settles first wins, and so
  * does a check that says live. A check that is undetermined, or takes longer than `CHECK_WAIT_MS`,
- * starts a provisional session. A video whose last session failed gets a new one at once.
+ * starts a provisional session. A video whose last session failed gets a new one at once, unless its
+ * resolution is held back after that failure.
  */
 export async function choosePlaceholder(
   config: AppConfig,
@@ -703,7 +704,8 @@ export async function choosePlaceholder(
   }
   const pending = joinPending(videoId, ip)
   if (pending !== null) return pending
-  if (isRejected(videoId)) return null
+  // While held back a session could not get content, so the failure policy applies at once.
+  if (isResolutionHeld(videoId) || isRejected(videoId)) return null
   const failed = failedSession(videoId)
   if (failed !== null) {
     removeOldFailures(config, videoId)
