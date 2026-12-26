@@ -6,6 +6,7 @@ import type { AppConfig } from './config'
 import { ensureLiveRelay } from './live-relay'
 import { hasFreshResolution } from './live-resolve'
 import type { ResolvedVideoInfo } from './live-resolve'
+import { ResolveAbandonedError } from './resolve-queue'
 import { logger } from './logger'
 import { triggerBackgroundDownload } from './media-cache'
 import { drawArt } from './placeholder-art'
@@ -52,6 +53,8 @@ const NOTICE_SEGMENTS = 2
 const NOTICE_HOLD_MS = 18_000
 /** How long a client of a disconnected session is kept on it until it has been given the error. */
 const NOTICE_CAPTURE_MS = 60_000
+/** A player reloads its session playlist at least this often; one silent for longer has given up. */
+const CLIENT_GONE_MS = 30_000
 /** Upper bound of one ffmpeg run; nothing waits on a render this long. */
 const FFMPEG_TIMEOUT_MS = 10_000
 /** The elapsed time advances in these steps, so one picture serves several segments. */
@@ -363,6 +366,17 @@ function removeOldestFailure(config: AppConfig): boolean {
   return false
 }
 
+/** Whether a player still waits for the session's content. */
+export function isSessionAwaited(sessionId: string): boolean {
+  const session = sessions.get(sessionId)
+  if (!session) return false
+  expirePending(session)
+  return (
+    session.outcome === null &&
+    Date.now() - session.lastAccessedAt < CLIENT_GONE_MS
+  )
+}
+
 /** Fails overdue pending sessions and removes idle settled ones. */
 function sweep(config: AppConfig): void {
   const retention = Math.max(config.liveRelayIdleTtlMs, MIN_RETENTION_MS)
@@ -522,6 +536,11 @@ async function fill(
       info.durationSeconds
     )
   } catch (error) {
+    if (error instanceof ResolveAbandonedError) {
+      // Not a failure of the video. A settled session stays: it may still be redirecting a viewer.
+      if (session.outcome === null) removeSession(config, session.id)
+      return
+    }
     logger.error(
       'placeholder.session.failed',
       'Failed to prepare placeholder content',

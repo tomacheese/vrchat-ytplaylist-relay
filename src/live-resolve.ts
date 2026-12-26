@@ -32,7 +32,12 @@ interface CacheEntry {
  * Within the TTL yt-dlp is not re-run, limiting yt-dlp load from frequently hit positions in mixed modes.
  */
 const resolveCache = new Map<string, CacheEntry>()
-const inFlightResolutions = new Map<string, Promise<ResolvedVideoInfo>>()
+interface InFlight {
+  promise: Promise<ResolvedVideoInfo>
+  /** One per caller; the run is given up once all of them answer false while it is queued. */
+  interest: (() => boolean)[]
+}
+const inFlightResolutions = new Map<string, InFlight>()
 /** Videos yt-dlp reported as gone, so requests for them don't occupy resolution slots. */
 const permanentFailures = new Map<string, { until: number; error: unknown }>()
 const PERMANENT_FAILURE_TTL_MS = 10 * 60 * 1000
@@ -143,7 +148,8 @@ function extractHlsMasterManifestUrl(
  * removed or private video is remembered for 10 minutes and fails without running yt-dlp.
  *
  * At most `maxConcurrent` runs happen at once; further calls wait. Pass `background` when no viewer
- * is waiting for the result.
+ * is waiting for the result, and `wanted` when the caller can stop waiting: a queued run that no
+ * caller wants any more rejects with `ResolveAbandonedError`.
  */
 export async function resolveVideoInfo(
   videoId: string,
@@ -151,6 +157,7 @@ export async function resolveVideoInfo(
     cacheTtlMs: number
     maxConcurrent: number
     background?: boolean
+    wanted?: () => boolean
   }
 ): Promise<ResolvedVideoInfo> {
   const cached = resolveCache.get(videoId)
@@ -162,15 +169,28 @@ export async function resolveVideoInfo(
   if (gone && Date.now() < gone.until) throw gone.error
 
   const { maxConcurrent: limit, background = false } = options
+  const wanted = options.wanted ?? (() => true)
   const inFlight = inFlightResolutions.get(videoId)
   if (inFlight) {
+    inFlight.interest.push(wanted)
     if (!background) promoteResolve(videoId)
-    return inFlight
+    return inFlight.promise
+  }
+
+  const interest = [wanted]
+  const slot = {
+    limit,
+    background,
+    wanted: () => interest.some((isWanted) => isWanted()),
+    // At once, so that a caller arriving next starts a new run instead of joining this one.
+    onDrop: () => {
+      inFlightResolutions.delete(videoId)
+    },
   }
 
   const promise = (async () => {
     // One slot covers the anonymous run and the cookie retry, which never overlap.
-    const raw = (await withResolveSlot(videoId, { limit, background }, () =>
+    const raw = (await withResolveSlot(videoId, slot, () =>
       resolveVideoJson(videoId, options)
     )) as YtdlpVideoJson
     const isLive = raw.is_live === true
@@ -186,7 +206,7 @@ export async function resolveVideoInfo(
     resolveCache.set(videoId, { info, fetchedAt: Date.now() })
     return info
   })()
-  inFlightResolutions.set(videoId, promise)
+  inFlightResolutions.set(videoId, { promise, interest })
   try {
     return await promise
   } catch (error) {
@@ -196,7 +216,7 @@ export async function resolveVideoInfo(
     }
     throw error
   } finally {
-    if (inFlightResolutions.get(videoId) === promise) {
+    if (inFlightResolutions.get(videoId)?.promise === promise) {
       inFlightResolutions.delete(videoId)
     }
   }

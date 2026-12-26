@@ -5,7 +5,18 @@ interface Waiter {
   videoId: string
   background: boolean
   limit: number
+  /** Whether anyone still waits for the result. */
+  wanted: () => boolean
   start: () => void
+  drop: () => void
+}
+
+/** A queued resolution was not run because nobody waits for it any more. */
+export class ResolveAbandonedError extends Error {
+  constructor(videoId: string) {
+    super(`Nobody waits for the resolution of ${videoId} any more`)
+    this.name = 'ResolveAbandonedError'
+  }
 }
 
 let active = 0
@@ -13,6 +24,9 @@ const waiting: Waiter[] = []
 
 /** A background resolution starts only when nothing else runs, so viewers always find free slots. */
 function startWaiting(): void {
+  for (let i = waiting.length - 1; i >= 0; i--) {
+    if (!waiting[i].wanted()) waiting.splice(i, 1)[0].drop()
+  }
   for (;;) {
     const foreground = waiting.findIndex((waiter) => !waiter.background)
     const index = Math.max(foreground, 0)
@@ -27,10 +41,23 @@ function startWaiting(): void {
 /**
  * Runs `task` once a slot is free. Waiting has no deadline and the queue has no length limit.
  * @param limit - Resolutions allowed to run at once; at least 1
+ * @param wanted - Asked while queued; once false, the task is never run
+ * @param onDrop - Called synchronously when the task is given up
+ * @throws {ResolveAbandonedError} If the task was given up
  */
 export async function withResolveSlot<T>(
   videoId: string,
-  { limit, background }: { limit: number; background: boolean },
+  {
+    limit,
+    background,
+    wanted,
+    onDrop,
+  }: {
+    limit: number
+    background: boolean
+    wanted: () => boolean
+    onDrop: () => void
+  },
   task: () => Promise<T>
 ): Promise<T> {
   const startedAt = performance.now()
@@ -39,8 +66,21 @@ export async function withResolveSlot<T>(
     videoId,
     background,
     limit,
+    wanted,
     start: () => {
       slot.resolve(undefined)
+    },
+    drop: () => {
+      onDrop()
+      logger.info(
+        'ytdlp.resolve.dropped',
+        'yt-dlp resolve dropped; nobody waits for it',
+        {
+          video_id: videoId,
+          wait_ms: Math.round(performance.now() - startedAt),
+        }
+      )
+      slot.reject(new ResolveAbandonedError(videoId))
     },
   }
   waiting.push(waiter)

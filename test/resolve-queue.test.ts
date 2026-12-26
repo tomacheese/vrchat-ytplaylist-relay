@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, describe, test, vi } from 'vitest'
 import { clearResolveCache, resolveVideoInfo } from '../src/live-resolve'
+import { ResolveAbandonedError } from '../src/resolve-queue'
 import { YtdlpError, resolveVideoJson } from '../src/ytdlp'
 
 vi.mock('../src/ytdlp', async (importOriginal) => ({
@@ -108,5 +109,61 @@ describe('failed resolutions', () => {
     await assert.rejects(resolve('gone'), /^YtdlpError: yt-dlp failed$/)
     await assert.rejects(resolve('gone'), /^YtdlpError: yt-dlp failed$/)
     assert.equal(vi.mocked(resolveVideoJson).mock.calls.length, runs)
+  })
+})
+
+describe('resolutions nobody waits for', () => {
+  const wanting = (videoId: string, wanted: () => boolean): Promise<unknown> =>
+    resolveVideoInfo(videoId, {
+      ytdlpPath: 'unused',
+      timeoutMs: 1000,
+      cacheTtlMs: 60_000,
+      maxConcurrent: 3,
+      wanted,
+    })
+
+  async function fill(): Promise<void> {
+    for (const id of ['a', 'b', 'c']) void resolve(id)
+    await finish('none')
+  }
+
+  test('are not run when their turn comes', async () => {
+    await fill()
+    let waiting = true
+    const dropped = wanting('gone', () => waiting)
+    const rejection = assert.rejects(dropped, ResolveAbandonedError)
+    void resolve('next')
+    waiting = false
+    await finish('a')
+    await rejection
+    assert.deepEqual(started(), ['b', 'c', 'next'])
+  })
+
+  test('are run while any of their callers still waits', async () => {
+    await fill()
+    let waiting = true
+    const first = wanting('shared', () => waiting)
+    const second = wanting('shared', () => true)
+    waiting = false
+    await finish('a')
+    assert.deepEqual(started(), ['b', 'c', 'shared'])
+    await finish('shared')
+    assert.deepEqual(await first, await second)
+  })
+
+  test('start anew for a caller that arrives after the drop', async () => {
+    await fill()
+    let waiting = true
+    const dropped = wanting('again', () => waiting)
+    const rejection = assert.rejects(dropped, ResolveAbandonedError)
+    waiting = false
+    // Queueing anything gives the unwanted one up.
+    void resolve('more')
+    void resolve('again')
+    await finish('a')
+    await rejection
+    assert.deepEqual(started(), ['b', 'c', 'more'])
+    await finish('b')
+    assert.deepEqual(started(), ['c', 'more', 'again'])
   })
 })

@@ -7,10 +7,12 @@ import { loadConfig } from '../src/config'
 import { ensureLiveRelay } from '../src/live-relay'
 import { hasFreshResolution } from '../src/live-resolve'
 import type { ResolvedVideoInfo } from '../src/live-resolve'
+import { ResolveAbandonedError } from '../src/resolve-queue'
 import { triggerBackgroundDownload } from '../src/media-cache'
 import {
   capturedSession,
   choosePlaceholder,
+  isSessionAwaited,
   generatePlaceholderMedia,
   recentlyFailed,
   resetPlaceholderForTests,
@@ -681,4 +683,28 @@ test('at the session cap, a failed session makes room for a new video', async ()
   await vi.advanceTimersByTimeAsync(0)
   assert.ok(await open_('next'))
   assert.equal(sessionPlaylist(config, failed, 'a'), null)
+})
+
+test('a session is awaited only while its player keeps fetching it', async () => {
+  vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
+  const resolution = deferred()
+  const id = await choosePlaceholder(
+    config,
+    'abcdefghijk',
+    'a',
+    resolution.promise
+  )
+  assert.ok(id)
+  await vi.advanceTimersByTimeAsync(29_999)
+  assert.equal(isSessionAwaited(id), true)
+  await vi.advanceTimersByTimeAsync(1)
+  assert.equal(isSessionAwaited(id), false)
+  playlist(id)
+  assert.equal(isSessionAwaited(id), true)
+
+  resolution.reject(new ResolveAbandonedError('abcdefghijk'))
+  await vi.advanceTimersByTimeAsync(0)
+  // Given up, not failed: the next request is treated as new.
+  assert.equal(sessionPlaylist(config, id, 'a'), null)
+  assert.equal(recentlyFailed(config, 'abcdefghijk'), false)
 })

@@ -13,8 +13,10 @@ import { logger } from './logger'
 import {
   capturedSession,
   choosePlaceholder,
+  isSessionAwaited,
   recentlyFailed,
 } from './placeholder'
+import { ResolveAbandonedError } from './resolve-queue'
 
 /**
  * Info for building the redirect URL to the republished-file route in Live proxy mode.
@@ -45,7 +47,8 @@ function redirectToSession(res: Response, sessionId: string): void {
 /** Resolves a videoId using the yt-dlp options from `config` (thin wrapper over `resolveVideoInfo`). */
 function resolveVideoInfoFor(
   config: AppConfig,
-  videoId: string
+  videoId: string,
+  wanted: () => boolean
 ): Promise<ResolvedVideoInfo> {
   return resolveVideoInfo(videoId, {
     ytdlpPath: config.ytdlpPath,
@@ -56,6 +59,7 @@ function resolveVideoInfoFor(
     timeoutMs: config.ytdlpTimeoutMs,
     cacheTtlMs: config.manifestCacheTtlMs,
     maxConcurrent: config.ytdlpMaxResolves,
+    wanted,
   })
 }
 
@@ -321,7 +325,10 @@ export function resolveAndServe(
         return
       }
 
-      const resolution = resolveVideoInfoFor(config, videoId)
+      // Once redirected to a session, the player waits there instead of on this response.
+      const resolution = resolveVideoInfoFor(config, videoId, () =>
+        sessionId === undefined ? !res.closed : isSessionAwaited(sessionId)
+      )
       // null: already answered with a placeholder session.
       const pending: Promise<ResolvedVideoInfo | null> = placeholder
         ? choosePlaceholder(config, videoId, clientIp, resolution).then(
@@ -363,6 +370,8 @@ export function resolveAndServe(
           }
         })
         .catch((err: unknown) => {
+          // The client is gone, so there is nothing to answer.
+          if (err instanceof ResolveAbandonedError) return
           fail(
             config,
             videoId,
