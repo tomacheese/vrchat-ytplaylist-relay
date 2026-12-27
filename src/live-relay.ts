@@ -5,7 +5,15 @@ import { VIDEO_ID_PATTERN } from './config'
 import type { AppConfig } from './config'
 import { KeyedMutex } from './lock'
 import { logger } from './logger'
-import { resolveVideoInfo } from './live-resolve'
+import { isResolutionHeld, resolveVideoInfo } from './live-resolve'
+import {
+  consumeRestart,
+  forgetRelay,
+  getRelayHistory,
+  recordRelay,
+  resetRelayHistoryForTests,
+  type RelayKind,
+} from './relay-history'
 import {
   ensureVodRelay,
   evictVodRelays,
@@ -30,7 +38,7 @@ const FIRST_SEGMENT_TIMEOUT_MS = 30_000
 
 /**
  * A live relay whose ffmpeg exits while viewers are still fetching it (typically an expired upstream URL)
- * is restarted at most `MAX_RESTARTS` times within any `RESTART_WINDOW_MS`.
+ * is restarted at most `MAX_RESTARTS` times within any `RESTART_WINDOW_MS`; rebuilds count too.
  */
 const MAX_RESTARTS = 3
 const RESTART_WINDOW_MS = 10 * 60 * 1000
@@ -56,11 +64,9 @@ interface LiveRelayState {
   /** Settle `startupFailure` / `exited` for the current process generation. */
   signalStartupFailure: (err: Error) => void
   signalExited: () => void
-  /** Times of the restarts within the sliding window; survives respawns of ffmpeg for this relay. */
-  restartTimes: number[]
 }
 
-/** Prevents concurrent `ensureLiveRelay()` calls for one videoId from spawning ffmpeg twice (same idea as downloadMutex in media-cache.ts). */
+/** Prevents concurrent start or rebuild calls for one videoId from spawning ffmpeg twice (same idea as downloadMutex in media-cache.ts). */
 const relayMutex = new KeyedMutex()
 
 /** Running live relays by videoId. */
@@ -189,7 +195,7 @@ export function stopLiveRelay(videoId: string): Promise<void> {
  * Relays still starting (no first segment yet) are never treated as idle: lastAccessedAt is only
  * updated after startup, so a slow start would otherwise be evicted (startup failure itself is
  * handled by the `waitForFirstSegment` timeout).
- * ponytail: no dedicated setInterval here; evaluated inline in `ensureLiveRelay()` like VOD's
+ * ponytail: no dedicated setInterval here; evaluated inline in `prepareRelays()` like VOD's
  * runEviction() in downloadAndCache(). Stale processes can linger until the next request;
  * add a background job if that matters.
  */
@@ -255,13 +261,13 @@ function cleanupOrphanDirs(config: AppConfig): Promise<void> {
 /** Sweep interval. VOD keeps muxed segments, so idle deletion and the size cap must be evaluated even without requests. */
 const SWEEP_INTERVAL_MS = 15_000
 
-/** Latest config used by the periodic sweep; updated on every `ensureLiveRelay` call. */
+/** Latest config used by the periodic sweep; updated on every sweep preparation (`prepareRelays`). */
 let sweepConfig: AppConfig | null = null
 let sweeper: ReturnType<typeof setInterval> | null = null
 
 /**
  * Periodically runs live idle eviction (`evictIdleLiveRelays`) and VOD idle eviction / size cap
- * (`evictVodRelays`). The inline evaluation in `ensureLiveRelay` only runs on new requests, so
+ * (`evictVodRelays`). The inline evaluation in `prepareRelays` only runs on new requests, so
  * this frees disk after the last viewer leaves. `unref` keeps it from blocking process exit.
  */
 function ensureSweeper(config: AppConfig): void {
@@ -290,12 +296,13 @@ function ensureSweeper(config: AppConfig): void {
   sweeper.unref()
 }
 
-/** For tests: reset the periodic sweep and orphan-cleanup state. */
+/** For tests: reset the periodic sweep, orphan-cleanup and relay history state. */
 export function resetLiveRelaySweepForTests(): void {
   if (sweeper !== null) clearInterval(sweeper)
   sweeper = null
   sweepConfig = null
   orphanCleanup = null
+  resetRelayHistoryForTests()
 }
 
 /** Whether this process has a relay, live or VOD, for the video. */
@@ -365,7 +372,7 @@ async function awaitPlayback(
   return { outDir: state.outDir, playlistFileName: LIVE_PLAYLIST_FILE_NAME }
 }
 
-/** Resolves the video for a relay; `bypassCache` forces a fresh yt-dlp run (used when restarting after an exit). */
+/** Resolves the video for a relay; `bypassCache` forces a fresh yt-dlp run (live restarts and rebuilds). */
 function resolveFor(
   config: AppConfig,
   videoId: string,
@@ -420,11 +427,14 @@ async function restartLiveRelay(
   exitCode: number | null
 ): Promise<void> {
   const { videoId, operationId } = state
-  const now = Date.now()
-  state.restartTimes = state.restartTimes.filter(
-    (time) => now - time < RESTART_WINDOW_MS
+  const allowed = consumeRestart(
+    config.dataDir,
+    videoId,
+    MAX_RESTARTS,
+    RESTART_WINDOW_MS
   )
-  if (state.restartTimes.length >= MAX_RESTARTS) {
+  const restartCount = getRelayHistory(config.dataDir, videoId)?.restarts.length
+  if (!allowed) {
     logger.error(
       'relay.live.lifecycle.restart_exhausted',
       'Live relay restarts exhausted',
@@ -433,7 +443,7 @@ async function restartLiveRelay(
         operation: 'relay.live',
         operation_id: operationId,
         exit_code: exitCode ?? 'signal',
-        restart_count: state.restartTimes.length,
+        restart_count: restartCount,
         max_restarts: MAX_RESTARTS,
         window_ms: RESTART_WINDOW_MS,
         process_id: state.ffmpegProcess.pid,
@@ -442,11 +452,14 @@ async function restartLiveRelay(
     tearDownRelay(state)
     return
   }
-  state.restartTimes.push(now)
 
   let url: string | null
   try {
     const info = await resolveFor(config, videoId, true)
+    // A stop during the resolve may have been followed by a new relay, whose entry must stay.
+    if (!info.isLive && relays.get(videoId) === state) {
+      forgetRelay(config.dataDir, videoId)
+    }
     url = info.isLive ? info.hlsMasterManifestUrl : null
   } catch (err) {
     logger.error(
@@ -487,7 +500,7 @@ async function restartLiveRelay(
     operation: 'relay.live',
     operation_id: operationId,
     exit_code: exitCode ?? 'signal',
-    restart_count: state.restartTimes.length,
+    restart_count: restartCount,
     process_id: state.ffmpegProcess.pid,
   })
   // eslint-disable-next-line @typescript-eslint/no-use-before-define -- mutually recursive with attachFfmpeg
@@ -581,10 +594,14 @@ function attachFfmpeg(config: AppConfig, state: LiveRelayState): void {
   })
 }
 
-/** Starts a new live relay (caller has verified no state exists in the Map). */
+/**
+ * Starts a new live relay (caller has verified no state exists in the Map).
+ * With `required`, nothing is created unless the video still resolves to that kind of relay.
+ */
 async function startLiveRelay(
   config: AppConfig,
-  videoId: string
+  videoId: string,
+  required?: RelayKind
 ): Promise<{ outDir: string; playlistFileName: string } | { error: string }> {
   // Validate before calling yt-dlp (resolveVideoInfo): avoids a pointless call for an invalid
   // videoId and guarantees every later path construction goes through this check.
@@ -595,7 +612,15 @@ async function startLiveRelay(
     return { error: (err as Error).message }
   }
 
-  const info = await resolveFor(config, videoId, false)
+  const info = await resolveFor(config, videoId, required === 'live')
+  if (required !== undefined) {
+    const matches =
+      required === 'live' ? info.isLive : info.hlsIsMaster && !info.isLive
+    if (!matches) {
+      if (required === 'live') forgetRelay(config.dataDir, videoId)
+      return { error: `video is no longer a ${required} relay source` }
+    }
+  }
   if (!info.hlsMasterManifestUrl) {
     return { error: 'failed to resolve HLS manifest' }
   }
@@ -620,9 +645,9 @@ async function startLiveRelay(
     operationId,
     lastAccessedAt: now,
     ...processSignals(),
-    restartTimes: [],
   }
   relays.set(videoId, state)
+  recordRelay(config.dataDir, videoId, 'live')
   logger.info('relay.live.lifecycle.started', 'Live relay started', {
     video_id: videoId,
     operation: 'relay.live',
@@ -634,6 +659,13 @@ async function startLiveRelay(
   return awaitPlayback(state)
 }
 
+/** Sweeps leftovers and idle relays; runs before a relay is started or rebuilt. */
+async function prepareRelays(config: AppConfig): Promise<void> {
+  await cleanupOrphanDirs(config)
+  ensureSweeper(config)
+  await evictIdleLiveRelays(config.liveRelayIdleTtlMs)
+}
+
 /**
  * Starts the live relay for videoId if not running and returns its output directory and master
  * playlist file name; returns the existing one otherwise (concurrent calls don't double-start).
@@ -643,9 +675,7 @@ export async function ensureLiveRelay(
   config: AppConfig,
   videoId: string
 ): Promise<{ outDir: string; playlistFileName: string } | { error: string }> {
-  await cleanupOrphanDirs(config)
-  ensureSweeper(config)
-  await evictIdleLiveRelays(config.liveRelayIdleTtlMs)
+  await prepareRelays(config)
 
   const existing = relays.get(videoId)
   if (existing) {
@@ -667,5 +697,47 @@ export async function ensureLiveRelay(
     }
 
     return startLiveRelay(config, videoId)
+  })
+}
+
+/**
+ * Builds a relay again for a player still requesting its files.
+ * @param segment - The request is for a `seg<N>.ts`, which only a VOD relay has
+ * @returns `refused` if no such relay existed, the delivery mode disallows it, a resolve failure
+ *   is held for the video, or the live restart bound is used up; nothing is resolved or spawned then
+ * @throws If resolving the video fails
+ */
+export async function rebuildLiveRelay(
+  config: AppConfig,
+  videoId: string,
+  segment: boolean
+): Promise<'rebuilt' | 'refused' | { error: string }> {
+  await prepareRelays(config)
+  return relayMutex.run(videoId, async () => {
+    await stopping.get(videoId)
+
+    const existing = relays.get(videoId)
+    const current = existing
+      ? await awaitPlayback(existing)
+      : getVodRelay(videoId)
+    if (current) return 'error' in current ? current : 'rebuilt'
+
+    const kind = getRelayHistory(config.dataDir, videoId)?.kind
+    const allowed =
+      kind === 'vod'
+        ? config.vodDelivery === 'relay'
+        : kind === 'live' && !segment && config.liveDelivery === 'proxy'
+    // A held failure would spend the restart bound without running yt-dlp.
+    if (!allowed || isResolutionHeld(videoId)) return 'refused'
+    // A rebuild counts as a restart, so discarding a relay does not reset the bound.
+    if (
+      kind === 'live' &&
+      !consumeRestart(config.dataDir, videoId, MAX_RESTARTS, RESTART_WINDOW_MS)
+    ) {
+      return 'refused'
+    }
+
+    const started = await startLiveRelay(config, videoId, kind)
+    return 'error' in started ? started : 'rebuilt'
   })
 }

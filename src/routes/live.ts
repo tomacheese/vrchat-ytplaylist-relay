@@ -7,9 +7,9 @@ import type { AppConfig } from '../config'
 import { absolutizePlaylistUris } from '../hls-filter'
 import {
   LIVE_PLAYLIST_FILE_NAME,
-  ensureLiveRelay,
   hasRelay,
   liveRelayDirFor,
+  rebuildLiveRelay,
   touchLiveRelay,
 } from '../live-relay'
 import { logger } from '../logger'
@@ -25,10 +25,16 @@ const LIVE_FILE_PATTERN = /^live\.m3u8$|^live\d+\.ts$|^seg\d+\.ts$/
 const VOD_SEGMENT_PATTERN = /^seg(\d+)\.ts$/
 
 /** Never rejects: without a relay the request is answered from what is on disk. */
-async function rebuildRelay(config: AppConfig, videoId: string): Promise<void> {
+async function rebuildRelay(
+  config: AppConfig,
+  videoId: string,
+  segment: boolean
+): Promise<void> {
   try {
-    const result = await ensureLiveRelay(config, videoId)
-    if ('error' in result) throw new Error(result.error)
+    const result = await rebuildLiveRelay(config, videoId, segment)
+    // Not logged: any unauthenticated request can be refused.
+    if (result === 'refused') return
+    if (result !== 'rebuilt') throw new Error(result.error)
     logger.info('relay.rebuilt', 'Relay rebuilt for a player still using it', {
       video_id: videoId,
     })
@@ -113,7 +119,7 @@ function sendLiveFile(
  * them against the pre-redirect media URL.
  *
  * A player may still be playing from a relay that a restart or the idle eviction removed, so a
- * request for its playlist or a VOD segment builds it again first.
+ * request for its playlist or a VOD segment builds it again first, if `rebuildLiveRelay` allows it.
  */
 function serveLiveFile(
   config: AppConfig,
@@ -127,10 +133,10 @@ function serveLiveFile(
     res.status(404).json({ error: 'invalid file' })
     return
   }
-  const rebuildable =
-    file === LIVE_PLAYLIST_FILE_NAME || VOD_SEGMENT_PATTERN.test(file)
+  const segment = VOD_SEGMENT_PATTERN.test(file)
+  const rebuildable = file === LIVE_PLAYLIST_FILE_NAME || segment
   if (rebuildable && !hasRelay(videoId)) {
-    rebuildRelay(config, videoId)
+    rebuildRelay(config, videoId, segment)
       .then(() => {
         sendLiveFile(config, videoId, file, basePath, res, next)
       })

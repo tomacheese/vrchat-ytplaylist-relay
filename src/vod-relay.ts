@@ -4,6 +4,7 @@ import path from 'node:path'
 import type { AppConfig } from './config'
 import { attr, fetchAvc1Master, toHttpsUrl } from './hls-filter'
 import { logger } from './logger'
+import { recordRelay } from './relay-history'
 import { padContinuity } from './ts-continuity'
 
 /** VOD relay playlist file name (served by the same route as live). */
@@ -506,6 +507,7 @@ export async function ensureVodRelay(
     buildVodPlaylist(state.video.segments)
   )
   vods.set(videoId, state)
+  recordRelay(config.dataDir, videoId, 'vod')
   logger.info('relay.vod.preparation.completed', 'VOD relay prepared', {
     video_id: videoId,
     operation: 'relay.vod.preparation',

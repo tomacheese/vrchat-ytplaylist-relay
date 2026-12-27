@@ -15,7 +15,11 @@ import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import { createApp } from '../src/app'
 import type { AppConfig } from '../src/config'
-import { ensureLiveRelay, liveRelayDirFor } from '../src/live-relay'
+import {
+  ensureLiveRelay,
+  liveRelayDirFor,
+  rebuildLiveRelay,
+} from '../src/live-relay'
 import { resolveVideoInfo } from '../src/live-resolve'
 import { buildManifest, persistSlotState } from '../src/manifest-store'
 import {
@@ -44,7 +48,7 @@ vi.mock('../src/live-resolve', async (importOriginal) => {
 vi.mock('../src/vod-check', () => ({ checkVod: vi.fn() }))
 vi.mock('../src/live-relay', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/live-relay')>()
-  return { ...actual, ensureLiveRelay: vi.fn() }
+  return { ...actual, ensureLiveRelay: vi.fn(), rebuildLiveRelay: vi.fn() }
 })
 
 beforeEach(() => {
@@ -57,11 +61,13 @@ beforeEach(() => {
   vi.mocked(ensureLiveRelay).mockResolvedValue({
     error: 'ensureLiveRelay is not configured for this test',
   })
+  vi.mocked(rebuildLiveRelay).mockResolvedValue('refused')
 })
 
 afterEach(() => {
   vi.mocked(resolveVideoInfo).mockReset()
   vi.mocked(ensureLiveRelay).mockReset()
+  vi.mocked(rebuildLiveRelay).mockReset()
 })
 
 let server: Server
@@ -2314,13 +2320,13 @@ describe('placeholder playlist', () => {
 
 test('a relay request without a relay rebuilds it before answering', async () => {
   const videoId = 'rebuild0001'
-  vi.mocked(ensureLiveRelay).mockImplementation(() => {
+  vi.mocked(rebuildLiveRelay).mockImplementation(() => {
     const dir = liveRelayDirFor(config, videoId)
     fs.mkdirSync(dir, { recursive: true })
     fs.writeFileSync(path.join(dir, 'live.m3u8'), '#EXTM3U\n')
-    return Promise.resolve({ outDir: dir, playlistFileName: 'live.m3u8' })
+    return Promise.resolve('rebuilt')
   })
   const res = await fetch(`${baseUrl}/live/${videoId}/live.m3u8`)
   assert.equal(res.status, 200)
-  assert.equal(vi.mocked(ensureLiveRelay).mock.calls[0][1], videoId)
+  assert.equal(vi.mocked(rebuildLiveRelay).mock.calls[0][1], videoId)
 })
