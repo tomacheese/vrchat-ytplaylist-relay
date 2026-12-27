@@ -52,6 +52,11 @@ export interface AppConfig {
    * with a placeholder live playlist instead of waiting.
    */
   placeholderPlaylist: boolean
+  /**
+   * With `deliveryFallback` "youtube": a failed placeholder session shows a notice and answers 410
+   * instead of ending its playlist, so the player retries and gets the fallback.
+   */
+  placeholderFailureDisconnect: boolean
   /** Directory where ffmpeg writes the republished HLS files (playlist + segments) in Live `proxy` mode. */
   liveRelayOutDir: string
   /**
@@ -339,6 +344,10 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     placeholderPlaylist: readBoolean(
       'PLACEHOLDER_PLAYLIST',
       overrides.placeholderPlaylist
+    ),
+    placeholderFailureDisconnect: readBoolean(
+      'PLACEHOLDER_FAILURE_DISCONNECT',
+      overrides.placeholderFailureDisconnect
     ),
     liveRelayOutDir: path.resolve(
       overrides.liveRelayOutDir ??

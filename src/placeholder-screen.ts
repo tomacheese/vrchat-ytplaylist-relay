@@ -132,16 +132,21 @@ function footer(): string {
 }
 
 /**
- * The notice screen shown when a session turns out to be a live stream, over the plain background.
- * @param automatic - The player moves on by itself, so the viewer is not asked to reconnect
+ * The notice screen shown before a session disconnects, over the plain background.
+ * @param notice - `'failure'` for a failed session. For a live stream, `true` when the player moves on
+ *   by itself and `false` when the viewer is asked to reconnect
  */
-export function noticeFilter(automatic: boolean): string {
-  const [heading, hint] = automatic
+export function noticeFilter(notice: boolean | 'failure'): string {
+  let [heading, hint] = notice
     ? [
         'ライブ配信のため、再生方法を切り替えます',
         '自動で切り替わります。そのままお待ちください',
       ]
     : ['ライブ配信のため、一度切断します', '接続し直すと視聴できます']
+  if (notice === 'failure') {
+    heading = '読み込みに失敗しました。再生方法を切り替えます'
+    hint = '自動で YouTube の再生に切り替わります。そのままお待ちください'
+  }
   return [
     drawText(
       340,

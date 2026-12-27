@@ -119,8 +119,8 @@ Delivery is configured by mechanism per video kind, plus one failure policy.
 | `LIVE_DELIVERY`        | `redirect`, `relay`, `proxy` | `redirect` | Mechanism for live streams                                                           |
 | `DELIVERY_FALLBACK`    | `none`, `youtube`            | `none`     | What to do when the chosen delivery fails: respond `502`, or `302` to YouTube        |
 | `VOD_BACKGROUND_CACHE` | `true`, `false`              | `false`    | With `VOD_DELIVERY=relay` only: serve a cached file, else download in the background |
-
 | `PLACEHOLDER_PLAYLIST` | `true`, `false` | `false` | With `VOD_DELIVERY=relay` only: do not make the player wait for a slow resolution |
+| `PLACEHOLDER_FAILURE_DISCONNECT` | `true`, `false` | `false` | With `DELIVERY_FALLBACK=youtube` only: a failed placeholder session ends with a notice and `410` instead of `ENDLIST` |
 
 Any combination is accepted.
 
@@ -171,8 +171,9 @@ VRChat gives up resolving a video URL after about 20 seconds. With `PLACEHOLDER_
 - While resolving, the playlist gains one segment every 2 seconds; content starts a few seconds after resolution completes because three segments are published ahead.
 - **Known limitation:** with a Media Foundation player, once more than about 200 to 240 seconds of content follows the placeholder, the duration is not picked up and seeking goes to the wrong place.
 - A session that has not resolved within 120 seconds (time spent waiting for a resolution slot included), or whose resolution fails, ends with the placeholder only. `DELIVERY_FALLBACK` cannot apply to that request. The next request for that video gets a new session at once, without waiting for yt-dlp (unless the resolution is held back, see the delivery notes above); with `DELIVERY_FALLBACK=youtube` it gets the `302` to YouTube at once instead, until the failed session expires.
-- A client that joined a session keeps being sent to it until 5 seconds after it settles, because players re-request the original media URL while reloading a live playlist. Clients are told apart by IP address, so set `TRUST_PROXY` correctly behind a reverse proxy.
-- At most 20 sessions are kept; at the limit the oldest failed one is dropped, and if there is none the request takes the normal path. A finished session is removed after being idle for `LIVE_RELAY_IDLE_TTL_MS` (at least 60 seconds).
+- With `PLACEHOLDER_FAILURE_DISCONNECT=true` and `DELIVERY_FALLBACK=youtube`, a failed session (resolution or media preparation error, no HLS manifest, or the 120-second limit) is not closed with `EXT-X-ENDLIST`, which a player would take as the end of the video. It shows a failure notice, and 18 seconds after the failure the session playlist answers `410`, so the player raises an error, retries, and gets the `302` to YouTube. The player may show its error screen before it recovers. Until the failed session expires, other requests for that video also go to YouTube, even if preparation was the only step that failed. A completed `VOD_BACKGROUND_CACHE` file is still served first. If yt-dlp reports a live stream only after the session failed, the next request takes the live delivery instead.
+- A client that joined a session keeps being sent to it until 5 seconds after it settles, because players re-request the original media URL while reloading a live playlist. A session that ends with a notice keeps the client until it has answered the disconnect (at most 60 seconds). Clients are told apart by IP address, so set `TRUST_PROXY` correctly behind a reverse proxy.
+- At most 20 sessions are kept; at the limit the oldest failed one is dropped (one with a failure notice only 60 seconds after it failed), and if there is none the request takes the normal path. A finished session is removed after being idle for `LIVE_RELAY_IDLE_TTL_MS` (at least 60 seconds).
 - Clients that request after a session has settled get the real playlist without the placeholder, so their timeline is shifted by the placeholder length relative to the others.
 
 ## Reverse proxy

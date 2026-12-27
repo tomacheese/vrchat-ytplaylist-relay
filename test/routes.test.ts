@@ -20,7 +20,7 @@ import {
   liveRelayDirFor,
   rebuildLiveRelay,
 } from '../src/live-relay'
-import { resolveVideoInfo } from '../src/live-resolve'
+import { hasFreshResolution, resolveVideoInfo } from '../src/live-resolve'
 import { buildManifest, persistSlotState } from '../src/manifest-store'
 import {
   resetPlaceholderForTests,
@@ -43,7 +43,11 @@ function parseLogRecord(line: string): Record<string, unknown> {
 // so they keep the original implementation (partial mock).
 vi.mock('../src/live-resolve', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/live-resolve')>()
-  return { ...actual, resolveVideoInfo: vi.fn() }
+  return {
+    ...actual,
+    resolveVideoInfo: vi.fn(),
+    hasFreshResolution: vi.fn(actual.hasFreshResolution),
+  }
 })
 vi.mock('../src/vod-check', () => ({ checkVod: vi.fn() }))
 vi.mock('../src/live-relay', async (importOriginal) => {
@@ -95,6 +99,7 @@ const config: AppConfig = {
   deliveryFallback: 'none',
   vodBackgroundCache: false,
   placeholderPlaylist: false,
+  placeholderFailureDisconnect: false,
   liveRelayOutDir: '',
   liveRelayIdleTtlMs: 5 * 60 * 1000,
   liveRelayMaxBytes: 10 * 1024 * 1024 * 1024,
@@ -2177,6 +2182,7 @@ describe('placeholder playlist', () => {
   afterEach(() => {
     Object.assign(config, original)
     resetPlaceholderForTests(false)
+    vi.mocked(hasFreshResolution).mockReset()
   })
 
   test('is not consulted when disabled or when VOD delivery is not relay', async () => {
@@ -2321,6 +2327,92 @@ describe('placeholder playlist', () => {
     const live = await get('/video/abcdefghijk')
     assert.equal(live.headers.get('location'), vodInfo.hlsMasterManifestUrl)
     config.liveDelivery = 'redirect'
+  })
+
+  const settled = (): Promise<unknown> =>
+    new Promise((resolve) => setImmediate(resolve))
+  const getAfter = async (ms: number, route: string): Promise<Response> => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() + ms)
+    const res = await get(route)
+    vi.useRealTimers()
+    return res
+  }
+
+  test.each([
+    ['resolution', false],
+    ['preparation', true],
+  ])(
+    'a %s failure shows a notice, then 410, and the retry goes to YouTube',
+    async (_, prepared) => {
+      config.placeholderFailureDisconnect = true
+      const resolution = Promise.withResolvers<typeof vodInfo>()
+      vi.mocked(resolveVideoInfo).mockReturnValue(resolution.promise)
+      const res = await get('/video/abcdefghijk.mp4')
+      const location = res.headers.get('location') ?? ''
+      if (prepared) {
+        // The resolution succeeded and is cached; the relay then fails to start.
+        vi.mocked(hasFreshResolution).mockReturnValue(true)
+        resolution.resolve({ ...vodInfo, hlsIsMaster: true })
+      } else {
+        resolution.reject(new Error('yt-dlp failed'))
+      }
+      await settled()
+
+      const body = await text(location)
+      assert.ok(!body.includes('#EXT-X-ENDLIST'))
+      // Three progress segments and the two notice segments.
+      assert.equal(body.match(/^#EXTINF:/gm)?.length, 5)
+      const held = await getAfter(17_000, location)
+      assert.equal(held.status, 200)
+      const ended = await getAfter(18_000, location)
+      assert.equal(ended.status, 410)
+      assert.deepEqual(await ended.json(), { error: 'reconnect' })
+
+      const retry = await get('/video/abcdefghijk.mp4')
+      assert.equal(
+        retry.headers.get('location'),
+        'https://www.youtube.com/watch?v=abcdefghijk'
+      )
+      // Answered from the recorded failure, not by trying the normal path again.
+      assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 1)
+    }
+  )
+
+  test('without the YouTube fallback a failed session still ends the playlist', async () => {
+    Object.assign(config, {
+      placeholderFailureDisconnect: true,
+      deliveryFallback: 'none',
+    })
+    const resolution = Promise.withResolvers<typeof vodInfo>()
+    vi.mocked(resolveVideoInfo).mockReturnValue(resolution.promise)
+    const res = await get('/video/abcdefghijk.mp4')
+    resolution.reject(new Error('yt-dlp failed'))
+    await settled()
+    const body = await text(res.headers.get('location') ?? '')
+    assert.ok(body.includes('#EXT-X-ENDLIST'))
+  })
+
+  test('a late live check does not undo the recorded failure', async () => {
+    config.placeholderFailureDisconnect = true
+    const resolution = Promise.withResolvers<typeof vodInfo>()
+    vi.mocked(resolveVideoInfo).mockReturnValue(resolution.promise)
+    const check = Promise.withResolvers<'live'>()
+    vi.mocked(checkVod).mockReturnValue(check.promise)
+    const res = await get('/video/abcdefghijk.mp4')
+    resolution.reject(new Error('yt-dlp failed'))
+    await settled()
+    check.resolve('live')
+    await settled()
+
+    const ended = await getAfter(18_000, res.headers.get('location') ?? '')
+    assert.equal(ended.status, 410)
+    const retry = await get('/video/abcdefghijk.mp4')
+    assert.equal(
+      retry.headers.get('location'),
+      'https://www.youtube.com/watch?v=abcdefghijk'
+    )
+    assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 1)
   })
 
   test('serves listed segments only, falling back to the common one', async () => {
