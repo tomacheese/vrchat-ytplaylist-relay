@@ -106,7 +106,7 @@ const URI_SCHEME = /^[a-z][a-z0-9+.-]*:/i
 
 /**
  * Prefixes every relative URI line of a media playlist with `basePath` (which must end in `/`),
- * so players that resolve segments against the pre-redirect `.mp4` URL still reach them.
+ * so players that resolve segments against the pre-redirect media URL still reach them.
  * Tags, blank lines, line endings, absolute paths and URLs with a scheme are left untouched.
  */
 export function absolutizePlaylistUris(

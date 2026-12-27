@@ -110,7 +110,7 @@ function sendLiveFile(
  * This keeps `evictIdleLiveRelays()` from mistaking a process in use for idle.
  * `basePath` (ending in `/`) is the URL directory the file was requested from; the playlist's
  * segment URIs are rewritten to absolute paths under it, because AVPro's direct-open path resolves
- * them against the pre-redirect `.mp4` URL.
+ * them against the pre-redirect media URL.
  *
  * A player may still be playing from a relay that a restart or the idle eviction removed, so a
  * request for its playlist or a VOD segment builds it again first.

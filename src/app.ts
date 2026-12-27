@@ -99,7 +99,7 @@ export function createApp(config: AppConfig): Express {
   // Register manifest.json ("/:playlistId/manifest.json") and live
   // ("/:playlistId/:position/live/:file", "/live/:videoId/:file")
   // before media ("/:playlistId/:positionFile"). Media only accepts
-  // "\d+\.mp4", so it would not swallow these by mistake, but we keep the order as well,
+  // "\d+" with an optional ".mp4", so it would not swallow these by mistake, but we keep the order as well,
   // following the convention of registering more specific paths first.
   // video ("/video/:videoIdParam") has the same two-segment shape as media.
   // If it were registered after media, media would take it as playlistId="video"

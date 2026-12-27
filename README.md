@@ -65,7 +65,7 @@ cp config/playlists.json.example config/playlists.json
 | `GET`  | `/`                                 | Returns the service name, delivery modes, Playlist IDs, and main endpoints                              |
 | `GET`  | `/health`                           | Returns the last refresh state of each configured Playlist. HTTP `200` even when the status is degraded |
 | `GET`  | `/:playlistId/manifest.json`        | Returns the Playlist manifest                                                                           |
-| `GET`  | `/:playlistId/:position.mp4`        | Serves the video for the manifest position using the configured delivery mode                           |
+| `GET`  | `/:playlistId/:position`            | Serves the video for the manifest position using the configured delivery mode. `.mp4` is optional       |
 | `GET`  | `/:playlistId/random`               | Redirects (`302`) to the video of a random track in the current manifest                                |
 | `GET`  | `/video/:videoId`                   | Takes a YouTube video ID directly, without a Playlist. The trailing `.mp4` is optional                  |
 | `GET`  | `/placeholder/:sessionId/live.m3u8` | Returns the playlist of a placeholder session (`PLACEHOLDER_PLAYLIST`)                                  |
@@ -156,7 +156,7 @@ A restart or container recreation does not end playback of relayed content: the 
 
 ## Placeholder playlist
 
-VRChat gives up resolving a video URL after about 20 seconds. With `PLACEHOLDER_PLAYLIST=true` and `VOD_DELIVERY=relay`, a `.mp4` (or `/video/:videoId`) request that would wait for resolution is answered at once with a `302` to a live HLS playlist: a silent progress screen first (title, three steps, the current retrieval stage), then the real content appended after `EXT-X-DISCONTINUITY` and closed with `EXT-X-ENDLIST`. It is off by default. The playback in the real VRChat client has not been verified.
+VRChat gives up resolving a video URL after about 20 seconds. With `PLACEHOLDER_PLAYLIST=true` and `VOD_DELIVERY=relay`, a `/:playlistId/:position` or `/video/:videoId` request that would wait for resolution is answered at once with a `302` to a live HLS playlist: a silent progress screen first (title, three steps, the current retrieval stage), then the real content appended after `EXT-X-DISCONTINUITY` and closed with `EXT-X-ENDLIST`. It is off by default. The playback in the real VRChat client has not been verified.
 
 - It is meant for plain VODs, and is also shown while the kind of the video is not yet known. In parallel with yt-dlp, one request to YouTube's Innertube player API (3 s timeout, no cookies) checks this; concurrent requests for a video share it, and its answer is reused for 45 seconds. When the check cannot tell (for example on a YouTube bot check, however fast it fails), or has not answered within 1 second, a provisional placeholder starts anyway (the screen shows the video check as running) and yt-dlp decides: a VOD continues it, a live stream ends it with a notice (see below), and a failed resolution fails it. A later live answer from the check ends it the same way. Ended premieres and ended stream archives count as VOD. A check that says live, or a resolution that finishes first, behaves as before.
 - Cached resolutions and cached files are served as before.
@@ -169,7 +169,7 @@ VRChat gives up resolving a video URL after about 20 seconds. With `PLACEHOLDER_
 - While resolving, the playlist gains one segment every 2 seconds; content starts a few seconds after resolution completes because three segments are published ahead.
 - **Known limitation:** with a Media Foundation player, once more than about 200 to 240 seconds of content follows the placeholder, the duration is not picked up and seeking goes to the wrong place.
 - A session that has not resolved within 120 seconds (time spent waiting for a resolution slot included), or whose resolution fails, ends with the placeholder only. `DELIVERY_FALLBACK` cannot apply to that request. The next request for that video gets a new session at once, without waiting for yt-dlp (unless the resolution is held back, see the delivery notes above); with `DELIVERY_FALLBACK=youtube` it gets the `302` to YouTube at once instead, until the failed session expires.
-- A client that joined a session keeps being sent to it until 5 seconds after it settles, because players re-request the `.mp4` URL while reloading a live playlist. Clients are told apart by IP address, so set `TRUST_PROXY` correctly behind a reverse proxy.
+- A client that joined a session keeps being sent to it until 5 seconds after it settles, because players re-request the original media URL while reloading a live playlist. Clients are told apart by IP address, so set `TRUST_PROXY` correctly behind a reverse proxy.
 - At most 20 sessions are kept; at the limit the oldest failed one is dropped, and if there is none the request takes the normal path. A finished session is removed after being idle for `LIVE_RELAY_IDLE_TTL_MS` (at least 60 seconds).
 - Clients that request after a session has settled get the real playlist without the placeholder, so their timeline is shifted by the placeholder length relative to the others.
 
@@ -177,7 +177,7 @@ VRChat gives up resolving a video URL after about 20 seconds. With `PLACEHOLDER_
 
 When using a reverse proxy such as Nginx, set `TRUST_PROXY` to the actual number of proxy hops up to the server. The default is `1`. Express uses this value to resolve the client address from `X-Forwarded-For`. Do not use a value that trusts unconditionally.
 
-Relayed HLS playlists list their segments as absolute paths (for example `/<playlistId>/<position>/live/seg0.ts`), so that players resolving segments against the original `.mp4` URL still work. Serve the relay at the origin root: a path prefix added by the proxy would break these segment URLs.
+Relayed HLS playlists list their segments as absolute paths (for example `/<playlistId>/<position>/live/seg0.ts`), so that players resolving segments against the original media URL still work. Serve the relay at the origin root: a path prefix added by the proxy would break these segment URLs.
 
 ## Docker
 

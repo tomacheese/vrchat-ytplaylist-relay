@@ -318,6 +318,31 @@ test('GET /:playlistId/:position.mp4 is public and redirects to the canonical Yo
   )
 })
 
+test('GET /:playlistId/:position answers the same as the .mp4 form', async () => {
+  for (const path_ of ['/pl1/0', '/pl1/0.mp4']) {
+    const res = await fetch(`${baseUrl}${path_}`, { redirect: 'manual' })
+    assert.equal(res.status, 302, path_)
+    assert.equal(
+      res.headers.get('location'),
+      'https://www.youtube.com/watch?v=v1',
+      path_
+    )
+  }
+})
+
+test('GET /:playlistId/:position returns 404 for a malformed position', async () => {
+  for (const file of ['abc', '0.mp3', '0.mp4.mp4', '.mp4']) {
+    const res = await fetch(`${baseUrl}/pl1/${file}`, { redirect: 'manual' })
+    assert.equal(res.status, 404, file)
+  }
+})
+
+test('GET / advertises the media endpoint without a suffix', async () => {
+  const res = await fetch(`${baseUrl}/`)
+  const body = (await res.json()) as { endpoints: { media: string } }
+  assert.equal(body.endpoints.media, '/:playlistId/:position')
+})
+
 test('GET /:playlistId/:position/live/:file serves the live-relay file and updates its lastAccessedAt', async () => {
   const output = vi.spyOn(console, 'log').mockImplementation(() => undefined)
   const outDir = liveRelayDirFor(config, 'liveVideo01')
@@ -545,8 +570,8 @@ describe('GET /:playlistId/random', () => {
   }
 
   test.each([
-    [0, '/pl1/0.mp4'],
-    [0.99, '/pl1/1.mp4'],
+    [0, '/pl1/0'],
+    [0.99, '/pl1/1'],
   ])('redirects to the selected track (random=%s)', async (value, location) => {
     const random = vi.spyOn(Math, 'random').mockReturnValue(value)
     try {

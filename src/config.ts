@@ -48,7 +48,7 @@ export interface AppConfig {
    */
   vodBackgroundCache: boolean
   /**
-   * With `vodDelivery === 'relay'`: answer a `.mp4` request for a confirmed VOD that still needs resolution
+   * With `vodDelivery === 'relay'`: answer a media request for a confirmed VOD that still needs resolution
    * with a placeholder live playlist instead of waiting.
    */
   placeholderPlaylist: boolean

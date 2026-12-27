@@ -22,7 +22,7 @@ export function rootRouter(config: AppConfig): Router {
       endpoints: {
         health: '/health',
         manifest: '/:playlistId/manifest.json',
-        media: '/:playlistId/:position.mp4',
+        media: '/:playlistId/:position',
         random: '/:playlistId/random',
       },
     })
