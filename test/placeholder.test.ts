@@ -653,6 +653,7 @@ describe('placeholder media', () => {
     const segments = calls.at(-1) ?? []
     assert.equal(value(segments, '-stream_loop'), '59')
     assert.equal(value(segments, '-c:v'), 'copy')
+    assert.equal(value(segments, '-itsoffset'), '0.023220')
     assert.equal(value(segments, '-i'), clips[1].at(-1))
     fs.rmSync(dir, { recursive: true, force: true })
   })

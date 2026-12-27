@@ -70,6 +70,8 @@ const BOUNDARY_GAP_SECONDS = 0.05
 /** The format of the usual content, so the player sees no change at the boundary. */
 const FRAME_RATE = 60
 const CLIP_FRAMES = SEGMENT_SECONDS * FRAME_RATE
+/** The AAC encoder's lead-in (1024 samples at 44.1 kHz). */
+const AUDIO_PRIMING_SECONDS = 1024 / 44_100
 
 /** A session that is over for its client: redirect it there, or answer with an error when `null`. */
 export interface Disconnect {
@@ -231,6 +233,9 @@ export async function generatePlaceholderMedia(
       commonClip,
       '-f',
       'lavfi',
+      // Keeps the lead-in from delaying the video, which would overlap the next segment's picture.
+      '-itsoffset',
+      AUDIO_PRIMING_SECONDS.toFixed(6),
       '-i',
       'anullsrc=r=44100:cl=stereo',
       '-map',
