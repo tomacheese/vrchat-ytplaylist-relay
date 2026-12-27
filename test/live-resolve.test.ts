@@ -53,27 +53,49 @@ function readAttemptCount(countPath: string): number {
   return Number(fs.readFileSync(countPath, 'utf8'))
 }
 
-test('resolveVideoInfo runs yt-dlp only once for repeated calls within the cache TTL', async () => {
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-live-resolve-test-'))
-  const { scriptPath, countPath } = makeFakeYtdlp(tmpDir, {
+const HLS_FORMATS = [
+  { protocol: 'm3u8_native', manifest_url: 'https://example.com/master.m3u8' },
+]
+
+test.each([
+  {
+    name: 'a VOD with an HLS manifest',
+    json: { is_live: false, formats: HLS_FORMATS },
+    runs: 1,
+  },
+  {
+    name: 'a live stream with an HLS manifest',
+    json: { is_live: true, formats: HLS_FORMATS },
+    runs: 1,
+  },
+  {
+    name: 'a live stream without an HLS manifest',
+    json: { is_live: true, formats: [] },
+    runs: 1,
+  },
+  {
+    name: 'a VOD without an HLS manifest',
     json: { is_live: false, formats: [] },
-  })
+    runs: 2,
+  },
+])(
+  'resolveVideoInfo runs yt-dlp $runs time(s) for two calls within the TTL for $name',
+  async ({ json, runs }) => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-live-resolve-test-'))
+    const { scriptPath, countPath } = makeFakeYtdlp(tmpDir, { json })
+    const options = {
+      ytdlpPath: scriptPath,
+      timeoutMs: 5000,
+      cacheTtlMs: 60_000,
+      maxConcurrent: 3,
+    }
 
-  await resolveVideoInfo('v1', {
-    ytdlpPath: scriptPath,
-    timeoutMs: 5000,
-    cacheTtlMs: 60_000,
-    maxConcurrent: 3,
-  })
-  await resolveVideoInfo('v1', {
-    ytdlpPath: scriptPath,
-    timeoutMs: 5000,
-    cacheTtlMs: 60_000,
-    maxConcurrent: 3,
-  })
+    await resolveVideoInfo('v1', options)
+    await resolveVideoInfo('v1', options)
 
-  assert.equal(readAttemptCount(countPath), 1)
-})
+    assert.equal(readAttemptCount(countPath), runs)
+  }
+)
 
 test('resolveVideoInfo shares an in-flight yt-dlp lookup for concurrent calls', async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-live-resolve-test-'))
@@ -525,4 +547,33 @@ process.stdout.write(JSON.stringify({ is_live: false, formats }))
     cookiesFile,
   })
   assert.equal(info.hlsMasterManifestUrl, 'https://example.com/master.m3u8')
+})
+
+test('resolveVideoInfo drops the older entry when a cache-bypassing run finds no HLS manifest', async () => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-live-resolve-test-'))
+  const live = makeFakeYtdlp(tmpDir, {
+    json: {
+      is_live: true,
+      formats: [
+        { protocol: 'm3u8_native', manifest_url: 'https://example.com/a.m3u8' },
+      ],
+    },
+  })
+  const ended = makeFakeYtdlp(tmpDir, {
+    json: { is_live: false, formats: [] },
+  })
+  const options = { timeoutMs: 5000, cacheTtlMs: 60_000, maxConcurrent: 3 }
+
+  await resolveVideoInfo('v1', { ...options, ytdlpPath: live.scriptPath })
+  await resolveVideoInfo('v1', {
+    ...options,
+    ytdlpPath: ended.scriptPath,
+    cacheTtlMs: 0,
+  })
+  const info = await resolveVideoInfo('v1', {
+    ...options,
+    ytdlpPath: ended.scriptPath,
+  })
+
+  assert.equal(info.isLive, false)
 })
