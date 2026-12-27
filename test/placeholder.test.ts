@@ -616,6 +616,30 @@ describe('which segment is served', () => {
     assert.equal(await serve(id, 0), 'seg0.ts')
   })
 
+  test('builds the segments after the progress of a failed session from the failure notice', async () => {
+    const ffmpeg = await fakeFfmpeg()
+    const resolution = deferred()
+    const id = await choosePlaceholder(
+      {
+        ...config,
+        placeholderFailureDisconnect: true,
+        deliveryFallback: 'youtube',
+      },
+      'abcdefghijk',
+      'a',
+      resolution.promise
+    )
+    assert.ok(id)
+    await settleRenders()
+    resolution.reject(new Error('yt-dlp failed'))
+    await settleRenders()
+    await serve(id, 3)
+    assert.equal(
+      path.basename(after(ffmpeg.remuxes()[0], '-i')),
+      'notice-failure.ts'
+    )
+  })
+
   test('has nothing for an unlisted index or an unknown session', async () => {
     await fakeFfmpeg()
     const id = await create()
@@ -756,4 +780,78 @@ test('gives no session while the resolution is held back, even after a failed on
 
   vi.mocked(isResolutionHeld).mockReturnValue(true)
   assert.equal(await request(), null)
+})
+
+describe('failure disconnect', () => {
+  const active = {
+    ...config,
+    placeholderFailureDisconnect: true,
+    deliveryFallback: 'youtube' as const,
+  }
+  const open_ = (videoId: string, resolution = deferred().promise) =>
+    choosePlaceholder(active, videoId, 'a', resolution)
+  const listed = (id: string): number => {
+    const text = sessionPlaylist(active, id, 'a')
+    assert.ok(typeof text === 'string')
+    return text.match(/^#EXTINF:/gm)?.length ?? 0
+  }
+
+  beforeEach(() => {
+    vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
+  })
+
+  test('keeps room for the notice until the pending limit', async () => {
+    const id = await open_('abcdefghijk')
+    assert.ok(id)
+    await vi.advanceTimersByTimeAsync(119_000)
+    assert.equal(listed(id), 58)
+    await vi.advanceTimersByTimeAsync(1000)
+    assert.equal(listed(id), 60)
+  })
+
+  test('a session with the notice makes room only once its clients had the error', async () => {
+    const first = deferred()
+    const failed = await open_('video0', first.promise)
+    assert.ok(failed)
+    for (let i = 1; i < 20; i++) assert.ok(await open_(`video${String(i)}`))
+    first.reject(new Error('yt-dlp failed'))
+    await vi.advanceTimersByTimeAsync(59_999)
+    assert.equal(await open_('early'), null)
+    await vi.advanceTimersByTimeAsync(1)
+    assert.ok(await open_('next'))
+    assert.equal(sessionPlaylist(active, failed, 'a'), null)
+  })
+
+  test.each([
+    [true, 3],
+    [false, 2],
+  ])(
+    'with the feature %s, %i clips are encoded at startup',
+    async (enabled, count) => {
+      vi.useRealTimers()
+      const { ChildProcess, spawn } = await import('node:child_process')
+      vi.mocked(spawn).mockClear()
+      vi.mocked(spawn).mockImplementation(() => {
+        const child = new ChildProcess()
+        setImmediate(() => child.emit('close', 0))
+        return child
+      })
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-ph-'))
+      await generatePlaceholderMedia({
+        ...active,
+        placeholderFailureDisconnect: enabled,
+        liveRelayOutDir: dir,
+      })
+      const clips = vi
+        .mocked(spawn)
+        .mock.calls.map((c) => c[1] as string[])
+        .filter((a) => a.includes('libx264'))
+      assert.equal(clips.length, count)
+      assert.equal(
+        clips.some((a) => a.at(-1)?.endsWith('notice-failure.ts')),
+        enabled
+      )
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  )
 })

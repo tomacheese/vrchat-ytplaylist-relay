@@ -90,8 +90,9 @@ interface Session {
   checking: boolean
   /** True when the video turned out not to belong on the placeholder, so later requests skip it. */
   rejected: boolean
-  /** Set when the session ends with a notice and an error instead of `ENDLIST`. */
-  notice: boolean
+  /** Why the session ends with a notice and a disconnect instead of `ENDLIST`; null if it does not. */
+  notice: 'live' | 'failure' | null
+  disconnectsOnFailure: boolean
   /** True once yt-dlp has answered. */
   preparing: boolean
   /** Encoded two-second pictures by what they show; failed ones are removed so they are retried. */
@@ -149,8 +150,16 @@ function switchesByItself(config: AppConfig): boolean {
   return config.liveDelivery !== 'redirect'
 }
 
-function noticeClip(config: AppConfig): string {
-  return path.resolve(placeholderMediaDir(config), 'notice.ts')
+function noticeClip(config: AppConfig, kind: 'live' | 'failure'): string {
+  const name = kind === 'live' ? 'notice.ts' : 'notice-failure.ts'
+  return path.resolve(placeholderMediaDir(config), name)
+}
+
+/** Without the YouTube fallback, the retry after the error would only fail again. */
+function disconnectsOnFailure(config: AppConfig): boolean {
+  return (
+    config.placeholderFailureDisconnect && config.deliveryFallback === 'youtube'
+  )
 }
 
 /** Encoder options of one two-second picture, shared by every placeholder screen. */
@@ -216,14 +225,22 @@ export async function generatePlaceholderMedia(
     }
     const common = await generateArt(dir, null)
     // Over the plain background: the common art already carries the loading heading.
-    await runFfmpeg(
-      clipArgs(
-        path.join(dir, 'common.ppm'),
-        noticeFilter(switchesByItself(config)),
-        noticeClip(config)
-      ),
-      PENDING_LIMIT_MS
-    )
+    const renderNotice = (
+      kind: 'live' | 'failure',
+      filter: string
+    ): Promise<void> =>
+      runFfmpeg(
+        clipArgs(
+          path.join(dir, 'common.ppm'),
+          filter,
+          noticeClip(config, kind)
+        ),
+        PENDING_LIMIT_MS
+      )
+    await renderNotice('live', noticeFilter(switchesByItself(config)))
+    if (disconnectsOnFailure(config)) {
+      await renderNotice('failure', noticeFilter('failure'))
+    }
     const commonClip = path.join(dir, 'common-clip.ts')
     await runFfmpeg(clipArgs(common, 'null', commonClip), PENDING_LIMIT_MS)
     const args = [
@@ -297,12 +314,15 @@ export function contentShiftSeconds(after: number): number {
 }
 
 /** Progress segments listed so far; frozen once the session settles. */
-function progressCount({ outcome, createdAt, notice }: Session): number {
+function progressCount(session: Session): number {
+  const { outcome, createdAt, notice, disconnectsOnFailure } = session
   const elapsed = (outcome?.at ?? Date.now()) - createdAt
   return Math.min(
     Math.floor(elapsed / (SEGMENT_SECONDS * 1000)) + AHEAD_SEGMENTS,
-    // Room for the notice within the generated audio.
-    notice ? SEGMENT_COUNT - NOTICE_SEGMENTS : SEGMENT_COUNT
+    // Room for the notice, fixed while pending so a failure cannot drop a published segment.
+    notice || disconnectsOnFailure
+      ? SEGMENT_COUNT - NOTICE_SEGMENTS
+      : SEGMENT_COUNT
   )
 }
 
@@ -321,13 +341,16 @@ function settle(
   videoDurationSeconds?: number
 ): void {
   if (session.outcome !== null) return
+  if (lines === null && session.disconnectsOnFailure) {
+    session.notice ??= 'failure'
+  }
   session.outcome = { at: Date.now(), lines }
   const fields = {
     video_id: session.videoId,
     session_id: session.id,
     duration_ms: Date.now() - session.createdAt,
   }
-  if (session.notice) {
+  if (session.notice === 'live') {
     logger.info(
       'placeholder.session.disconnecting',
       'Placeholder session ends with a notice',
@@ -352,7 +375,7 @@ function settle(
 /** Marks the video as not belonging on the placeholder; a session still pending gets the notice. */
 function reject(session: Session): void {
   session.rejected = true
-  if (session.outcome === null) session.notice = true
+  if (session.outcome === null) session.notice = 'live'
 }
 
 function expirePending(session: Session): void {
@@ -372,10 +395,17 @@ function removeSession(config: AppConfig, id: string): void {
     })
 }
 
-/** Makes room at the session cap. A session with a notice may still be redirecting a viewer, so it stays. */
+/**
+ * Makes room at the session cap. A session with a live notice may still be redirecting a viewer, so it
+ * stays; one with a failure notice stays while its clients are captured.
+ */
 function removeOldestFailure(config: AppConfig): boolean {
   for (const [id, { outcome, notice }] of sessions) {
-    if (!notice && outcome?.lines === null) {
+    if (
+      outcome?.lines === null &&
+      (notice === null ||
+        (notice === 'failure' && Date.now() - outcome.at >= NOTICE_CAPTURE_MS))
+    ) {
       removeSession(config, id)
       return true
     }
@@ -468,13 +498,22 @@ function isRejected(videoId: string): boolean {
   return false
 }
 
-/** Whether the latest attempt for this video failed and nothing newer is running or cached. */
+/**
+ * Whether the latest attempt for this video failed and nothing newer is running or cached. A failure
+ * that showed its notice counts even with a cached resolution.
+ */
 export function recentlyFailed(config: AppConfig, videoId: string): boolean {
-  if (hasFreshResolution(videoId, config.manifestCacheTtlMs)) return false
   for (const session of sessions.values()) {
     if (session.videoId === videoId && session.outcome === null) return false
   }
-  return failedSession(videoId) !== null && !isRejected(videoId)
+  const failed = failedSession(videoId)
+  // The failure notice promised YouTube, even if preparation failed after a good resolution.
+  return (
+    failed !== null &&
+    !isRejected(videoId) &&
+    (failed.notice === 'failure' ||
+      !hasFreshResolution(videoId, config.manifestCacheTtlMs))
+  )
 }
 
 /** Drops the video's failed sessions that no client is still captured by. */
@@ -659,7 +698,8 @@ function openSession(
     members: new Set([ip]),
     checking,
     rejected: false,
-    notice: false,
+    notice: null,
+    disconnectsOnFailure: disconnectsOnFailure(config),
     preparing: false,
     clips: new Map(),
     lastClip: null,
@@ -691,6 +731,8 @@ function confirmSession(
   const session = sessions.get(sessionId)
   if (!session || video === null) return
   if (video === 'live') {
+    // Rejecting a failed session would take its YouTube fallback away.
+    if (session.disconnectsOnFailure && session.outcome !== null) return
     // A resolution that has already settled the session keeps its result.
     reject(session)
     settle(session, null)
@@ -796,7 +838,10 @@ export function sessionPlaylist(
   if (notice && outcome !== null && Date.now() - outcome.at >= NOTICE_HOLD_MS) {
     session.members.delete(ip)
     return {
-      redirectTo: switchesByItself(config) ? `/video/${session.videoId}` : null,
+      redirectTo:
+        notice === 'live' && switchesByItself(config)
+          ? `/video/${session.videoId}`
+          : null,
     }
   }
   if (!notice && outcome !== null && outcome.lines !== null) {
@@ -908,7 +953,7 @@ export async function sessionSegment(
     if (!segment) {
       const clip =
         session.notice && index >= progressCount(session)
-          ? noticeClip(config)
+          ? noticeClip(config, session.notice)
           : await currentClip(config, sessionId, session, index)
       if (clip === null) return common
       // Another request may have started it while this one waited for the picture.

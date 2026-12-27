@@ -232,3 +232,13 @@ test('asks to reconnect only when the player will not switch by itself', () => {
   assert.ok(noticeFilter(true).includes('自動で切り替わります'))
   assert.ok(!noticeFilter(true).includes('接続し直す'))
 })
+
+test('the failure notice announces the switch to YouTube', () => {
+  const filter = noticeFilter('failure')
+  assert.ok(filter.includes('読み込みに失敗しました。再生方法を切り替えます'))
+  assert.ok(
+    filter.includes(
+      '自動で YouTube の再生に切り替わります。そのままお待ちください'
+    )
+  )
+})

@@ -520,3 +520,18 @@ test('loadConfig reads PLACEHOLDER_PLAYLIST as an opt-in boolean', () => {
   assert.throws(() => loadConfig({ configPath }), /PLACEHOLDER_PLAYLIST/)
   vi.unstubAllEnvs()
 })
+
+test('loadConfig reads PLACEHOLDER_FAILURE_DISCONNECT as an opt-in boolean', () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-config-test-'))
+  const configPath = path.join(tempDir, 'none.json')
+
+  assert.equal(loadConfig({ configPath }).placeholderFailureDisconnect, false)
+  vi.stubEnv('PLACEHOLDER_FAILURE_DISCONNECT', 'true')
+  assert.equal(loadConfig({ configPath }).placeholderFailureDisconnect, true)
+  vi.stubEnv('PLACEHOLDER_FAILURE_DISCONNECT', 'yes')
+  assert.throws(
+    () => loadConfig({ configPath }),
+    /PLACEHOLDER_FAILURE_DISCONNECT/
+  )
+  vi.unstubAllEnvs()
+})
