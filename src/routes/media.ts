@@ -4,9 +4,10 @@ import type { AppConfig } from '../config'
 import { resolveAndServe } from '../media-delivery'
 import { getManifestForClient, resolveVideoIdForPosition } from '../refresh'
 
-const POSITION_PATTERN = /^(\d+)\.mp4$/
+const POSITION_PATTERN = /^(\d+)(?:\.mp4)?$/
 
 /**
+ * GET /{playlistId}/{position}
  * GET /{playlistId}/{position}.mp4
  *
  * If the Position Pool state has no entry for the position (e.g. first request), a yt-dlp Refresh is
@@ -40,7 +41,7 @@ export function mediaRouter(config: AppConfig): Router {
           return
         }
         const { position } = tracks[Math.floor(Math.random() * tracks.length)]
-        res.redirect(302, `/${encodeURIComponent(playlistId)}/${position}.mp4`)
+        res.redirect(302, `/${encodeURIComponent(playlistId)}/${position}`)
       })
       .catch(next)
   })

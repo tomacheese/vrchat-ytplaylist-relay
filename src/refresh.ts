@@ -425,7 +425,7 @@ export async function getManifestForClient(
 }
 
 /**
- * Resolves a videoId from a position for the Media Endpoint (`GET /:playlistId/:position.mp4`).
+ * Resolves a videoId from a position for the Media Endpoint (`GET /:playlistId/:position`).
  * If it is not yet in the persisted Position Pool state (first request, lost state, etc.),
  * it tries a Refresh (running yt-dlp) like the Manifest Endpoint and resolves again.
  * If a Refresh within the last `manifestCacheTtlMs` already failed to resolve it, Refresh is not
