@@ -216,7 +216,7 @@ let orphanCleanup: Promise<void> | null = null
 
 /** File names a relay generates, including leftover `input.m3u8` from an older VOD implementation. */
 const RELAY_FILE_PATTERN =
-  /^(?:live\.m3u8|input\.m3u8|live\d+\.ts|seg\d+\.ts|[av]\d+\.src)(?:\.tmp)?$/
+  /^(?:live\.m3u8|input\.m3u8|live\d+\.ts|seg\d+(?:\.shift\d+)?\.ts|[av]\d+\.src)(?:\.tmp)?$/
 
 /** Whether the directory contains only relay-generated files. False if unreadable. */
 async function isRelayGeneratedDir(dir: string): Promise<boolean> {

@@ -129,9 +129,9 @@ describe('session states', () => {
         [
           '#EXT-X-DISCONTINUITY',
           '#EXTINF:5.000,',
-          '/live/abcdefghijk/seg0.ts',
+          '/live/abcdefghijk/seg0.ts?after=5',
           '#EXTINF:4.500,',
-          '/live/abcdefghijk/seg1.ts',
+          '/live/abcdefghijk/seg1.ts?after=5',
           '#EXT-X-ENDLIST',
           '',
         ].join('\n')
@@ -154,6 +154,7 @@ describe('session states', () => {
     const text = playlist(id)
     assert.equal(text.split('#EXT-X-DISCONTINUITY').length - 1, 1)
     assert.ok(text.includes('https://example.test/b.ts\n#EXT-X-ENDLIST'))
+    assert.ok(!text.includes('?after='))
   })
 
   test.each([
@@ -624,6 +625,39 @@ describe('which segment is served', () => {
 })
 
 describe('placeholder media', () => {
+  test('renders 1080p60 and copies the common clip into the segments', async () => {
+    vi.useRealTimers()
+    const { ChildProcess, spawn } = await import('node:child_process')
+    vi.mocked(spawn).mockImplementation(() => {
+      const child = new ChildProcess()
+      setImmediate(() => child.emit('close', 0))
+      return child
+    })
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-ph-'))
+    await generatePlaceholderMedia({ ...config, liveRelayOutDir: dir })
+    const calls = vi.mocked(spawn).mock.calls.map((c) => c[1] as string[])
+    const value = (args: string[], flag: string): string =>
+      args[args.indexOf(flag) + 1]
+
+    const clips = calls.filter((a) => a.includes('libx264'))
+    assert.equal(clips.length, 2)
+    for (const clip of clips) {
+      assert.ok(
+        value(clip, '-vf').endsWith(
+          ',scale=1920:1080,format=yuv420p,loop=loop=119:size=1:start=0,setpts=N/60/TB'
+        )
+      )
+      assert.equal(value(clip, '-r'), '60')
+      assert.equal(value(clip, '-frames:v'), '120')
+    }
+    const segments = calls.at(-1) ?? []
+    assert.equal(value(segments, '-stream_loop'), '59')
+    assert.equal(value(segments, '-c:v'), 'copy')
+    assert.equal(value(segments, '-itsoffset'), '0.023220')
+    assert.equal(value(segments, '-i'), clips[1].at(-1))
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
   test.each([
     [0, true],
     [1, false],

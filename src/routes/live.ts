@@ -13,6 +13,7 @@ import {
   touchLiveRelay,
 } from '../live-relay'
 import { logger } from '../logger'
+import { contentShiftSeconds } from '../placeholder'
 import { ensureVodSegment } from '../vod-relay'
 import { resolveVideoIdForPosition } from '../refresh'
 
@@ -23,6 +24,8 @@ const POSITION_PATTERN = /^(\d+)$/
  */
 const LIVE_FILE_PATTERN = /^live\.m3u8$|^live\d+\.ts$|^seg\d+\.ts$/
 const VOD_SEGMENT_PATTERN = /^seg(\d+)\.ts$/
+/** Placeholder segments before the content (`../placeholder` lists at most 60). */
+const AFTER_PATTERN = /^([1-9]|[1-5]\d|60)$/
 
 /** Never rejects: without a relay the request is answered from what is on disk. */
 async function rebuildRelay(
@@ -85,7 +88,23 @@ function sendLiveFile(
     res.sendFile(filePath)
     return
   }
-  ensureVodSegment(videoId, Number(segment[1]))
+  const { query } = res.req
+  const after = query.after
+  // The simple query parser keeps `after[a]=1` as a key of its own.
+  const nested = Object.keys(query).some((key) => key.startsWith('after['))
+  if (
+    nested ||
+    (after !== undefined &&
+      (typeof after !== 'string' || !AFTER_PATTERN.test(after)))
+  ) {
+    res.status(404).json({ error: 'invalid after' })
+    return
+  }
+  ensureVodSegment(
+    videoId,
+    Number(segment[1]),
+    after === undefined ? undefined : contentShiftSeconds(Number(after))
+  )
     .then((segmentPath) => {
       if (segmentPath === null) {
         res.status(404).json({ error: 'unknown segment' })
