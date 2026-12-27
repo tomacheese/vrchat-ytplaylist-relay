@@ -160,7 +160,8 @@ function extractHlsMasterManifestUrl(
  * Resolves videoId with yt-dlp (`-j`, `--no-playlist`) to get the live flag and the HLS master
  * manifest URL. Called wherever the live flag or the HLS manifest is needed.
  *
- * Repeated calls for one videoId within `cacheTtlMs` run yt-dlp once. If yt-dlp fails, the error
+ * Repeated calls for one videoId within `cacheTtlMs` run yt-dlp once, except for a non-live video
+ * without an HLS manifest, which is not cached. If yt-dlp fails, the error
  * propagates and nothing is cached, so a transient error doesn't keep returning 502 for long. The
  * exceptions fail again without running yt-dlp: a removed or private video for 10 minutes, and for 3
  * a bot check or a timeout that a viewer (not only a background caller) was waiting on.
@@ -224,7 +225,12 @@ export async function resolveVideoInfo(
         durationSeconds: raw.duration,
       }),
     }
-    resolveCache.set(videoId, { info, fetchedAt: Date.now() })
+    // A later run may get one: yt-dlp's cookie attempt succeeds without HLS formats.
+    if (isLive || info.hlsMasterManifestUrl !== null) {
+      resolveCache.set(videoId, { info, fetchedAt: Date.now() })
+    } else {
+      resolveCache.delete(videoId)
+    }
     return info
   })()
   // The same object, so that callers joining later are seen.

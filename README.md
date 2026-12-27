@@ -236,7 +236,7 @@ services:
 
 PO Tokens do not guarantee passing the bot check, and a logged-in session is a stronger signal. Set `YTDLP_COOKIES_FILE` to the absolute path of a Netscape-format cookies file to have yt-dlp use it as a fallback. Cookies are strictly opportunistic, because they expire within days to weeks and an authenticated resolution is slow and returns no HLS format:
 
-- Every invocation (Playlist listing, video resolution, download) runs without cookies first. A successful run is used as is, even if it has no HLS format.
+- Every invocation (Playlist listing, video resolution, download) runs without cookies first. A successful run is used as is, even if it has no HLS format. A non-live video resolution without an HLS manifest is not cached, so a later request resolves it again.
 - If it fails and the file exists and is non-empty, it is retried once with `--cookies <path>`, and that outcome is final, so a stale or malformed file cannot break a run that succeeds anonymously. Placing, removing, or emptying the file takes effect on the next invocation with no restart or config change. Each retry logs a `ytdlp.cookies.fallback` warning (never the cookie contents).
 - For video resolution and Playlist listing, the retry is limited to `YTDLP_COOKIES_TIMEOUT_MS` (default 35000), capped at `YTDLP_TIMEOUT_MS`, so the worst case is the sum of the two (95 s with defaults). For downloads, each of the two runs may take `MEDIA_DOWNLOAD_TIMEOUT_MS`.
 - yt-dlp writes refreshed cookies back to the file, so mount it writable on a persistent volume, not read-only. Several yt-dlp processes can run at once and write the same file, so keep a backup copy.
