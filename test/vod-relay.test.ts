@@ -91,6 +91,7 @@ let root: string
 
 function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
+    dataDir: root,
     ytdlpTimeoutMs: 1000,
     ytdlpMaxResolves: 3,
     liveRelayIdleTtlMs: 60_000,

@@ -25,7 +25,7 @@ function slotStatePath(dataDir: string, playlistId: string): string {
  * Writes to a temp file, then renames it. A rename on the same volume is atomic,
  * so readers never see partially written content.
  */
-function writeFileAtomic(filePath: string, content: string): void {
+export function writeFileAtomic(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   const tmpPath = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`
   fs.writeFileSync(tmpPath, content, 'utf8')

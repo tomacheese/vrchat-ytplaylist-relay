@@ -1,21 +1,27 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
+import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, test, vi } from 'vitest'
 import type { AppConfig } from '../src/config'
-import { resolveVideoInfo } from '../src/live-resolve'
+import { isResolutionHeld, resolveVideoInfo } from '../src/live-resolve'
 import { logger } from '../src/logger'
 
-vi.mock('../src/live-resolve', () => ({
-  resolveVideoInfo: vi.fn((videoId: string) =>
+/** The default resolution: a live stream. */
+const resolveLive = vi.hoisted(
+  () => (videoId: string) =>
     Promise.resolve({
       isLive: true,
       hlsIsMaster: false,
       hlsMasterManifestUrl: `https://manifest.googlevideo.com/${videoId}/master.m3u8`,
     })
-  ),
+)
+
+vi.mock('../src/live-resolve', () => ({
+  resolveVideoInfo: vi.fn(),
+  isResolutionHeld: vi.fn(() => false),
 }))
 
 /**
@@ -63,12 +69,13 @@ vi.mock('node:child_process', () => ({
 }))
 
 let outDirRoot: string | undefined
+let dataRoot: string | undefined
 
 function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     port: 0,
     configPath: 'test-config',
-    dataDir: '',
+    dataDir: dataRoot ?? '',
     adminToken: null,
     ytdlpPath: 'yt-dlp',
     defaultMaxSlots: 100,
@@ -103,11 +110,13 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 beforeEach(async () => {
   const { resetLiveRelaySweepForTests } = await import('../src/live-relay')
   resetLiveRelaySweepForTests()
+  vi.mocked(resolveVideoInfo).mockReset().mockImplementation(resolveLive)
   const mocks = makeSpawnMock()
   spawnMock = mocks.spawnMock
   killMocks = mocks.killMocks
   emitters = mocks.emitters
   outDirRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-live-relay-test-'))
+  dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-live-relay-data-'))
 })
 
 afterEach(async () => {
@@ -119,6 +128,8 @@ afterEach(async () => {
   await stopLiveRelay('testVideo02')
   if (outDirRoot) fs.rmSync(outDirRoot, { recursive: true, force: true })
   outDirRoot = undefined
+  if (dataRoot) fs.rmSync(dataRoot, { recursive: true, force: true })
+  dataRoot = undefined
 })
 
 test('ensureLiveRelay spawns ffmpeg only once for concurrent requests of the same videoId', async () => {
@@ -521,6 +532,8 @@ test('an ffmpeg exit does not restart when the stream is no longer live', async 
   await waitFor(() => !fs.existsSync(result.outDir))
 
   assert.equal(spawnMock.mock.calls.length, 1)
+  const { getRelayHistory } = await import('../src/relay-history')
+  assert.equal(getRelayHistory(config.dataDir, 'testVideo01'), undefined)
 })
 
 test('a failed re-resolve tears the relay down without restarting', async () => {
@@ -567,4 +580,207 @@ test('stopLiveRelay while a restart is resolving wins and no new ffmpeg is spawn
 
   assert.equal(spawnMock.mock.calls.length, 1)
   assert.equal(fs.existsSync(result.outDir), false)
+})
+
+const VOD_INFO = {
+  isLive: false,
+  hlsIsMaster: true,
+  hlsMasterManifestUrl: 'https://manifest.googlevideo.com/vod.m3u8',
+}
+
+/** What a process restart does to the relay module: no relay, nothing loaded. */
+async function simulateRestart(videoId: string): Promise<void> {
+  const { stopLiveRelay, resetLiveRelaySweepForTests } =
+    await import('../src/live-relay')
+  await stopLiveRelay(videoId)
+  resetLiveRelaySweepForTests()
+  spawnMock.mockClear()
+  vi.mocked(resolveVideoInfo).mockClear()
+}
+
+/** Every ffmpeg writes one segment and then exits with an error. */
+function useExitingFfmpeg(): void {
+  spawnMock.mockImplementation((_cmd: string, args: string[]) => {
+    const outDir = path.dirname(args.at(-1) ?? '')
+    // eslint-disable-next-line unicorn/prefer-event-target
+    const emitter = new EventEmitter() as EventEmitter & { kill: unknown }
+    emitter.kill = vi.fn(() => emitter.emit('close', null))
+    setTimeout(() => {
+      fs.writeFileSync(path.join(outDir, 'live0.ts'), 'segment')
+      fs.writeFileSync(path.join(outDir, 'live.m3u8'), '#EXTM3U\n')
+    }, 5)
+    setTimeout(() => emitter.emit('close', 1), 40)
+    return emitter
+  })
+}
+
+async function withServer(
+  config: AppConfig,
+  fn: (get: (url: string) => Promise<number>) => Promise<void>
+): Promise<void> {
+  const { createApp } = await import('../src/app')
+  const server = createApp(config).listen(0)
+  const { port } = server.address() as AddressInfo
+  try {
+    await fn(async (url) => {
+      const res = await fetch(`http://127.0.0.1:${String(port)}${url}`, {
+        redirect: 'manual',
+      })
+      await res.arrayBuffer()
+      return res.status
+    })
+  } finally {
+    server.close()
+  }
+}
+
+test('a live relay is rebuilt after a restart, spending one restart for concurrent requests', async () => {
+  const { ensureLiveRelay, rebuildLiveRelay, stopLiveRelay } =
+    await import('../src/live-relay')
+  const { getRelayHistory } = await import('../src/relay-history')
+  const config = makeConfig()
+  await ensureLiveRelay(config, 'rebuildLiv1')
+  await simulateRestart('rebuildLiv1')
+
+  const results = await Promise.all([
+    rebuildLiveRelay(config, 'rebuildLiv1', false),
+    rebuildLiveRelay(config, 'rebuildLiv1', false),
+  ])
+
+  assert.deepEqual(results, ['rebuilt', 'rebuilt'])
+  assert.equal(spawnMock.mock.calls.length, 1)
+  assert.equal(
+    getRelayHistory(config.dataDir, 'rebuildLiv1')?.restarts.length,
+    1
+  )
+  await stopLiveRelay('rebuildLiv1')
+})
+
+test('a VOD relay is rebuilt after a restart only with VOD_DELIVERY=relay', async () => {
+  const { ensureLiveRelay, rebuildLiveRelay } =
+    await import('../src/live-relay')
+  const { stopVodRelay } = await import('../src/vod-relay')
+  const media = '#EXTM3U\n#EXTINF:5.0,\nhttps://s.example/0\n'
+  const master = [
+    '#EXTM3U',
+    '#EXT-X-MEDIA:URI="https://a.example/audio.m3u8",TYPE=AUDIO,GROUP-ID="234",NAME="d",DEFAULT=YES',
+    '#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS="avc1.640028",RESOLUTION=1920x1080,AUDIO="234"',
+    'https://v.example/video.m3u8',
+  ].join('\n')
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) =>
+      Promise.resolve(
+        new Response(url === VOD_INFO.hlsMasterManifestUrl ? master : media)
+      )
+    )
+  )
+  vi.mocked(resolveVideoInfo).mockResolvedValue(VOD_INFO)
+  const config = makeConfig({ vodDelivery: 'relay' })
+  await ensureLiveRelay(config, 'rebuildVod1')
+  await stopVodRelay('rebuildVod1')
+  await simulateRestart('rebuildVod1')
+
+  const disallowed = makeConfig({ vodDelivery: 'proxy' })
+  assert.equal(
+    await rebuildLiveRelay(disallowed, 'rebuildVod1', true),
+    'refused'
+  )
+  assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 0)
+  assert.equal(await rebuildLiveRelay(config, 'rebuildVod1', true), 'rebuilt')
+  await stopVodRelay('rebuildVod1')
+})
+
+test('requests for relays that are not allowed to be rebuilt answer 404 without resolving', async () => {
+  const { recordRelay } = await import('../src/relay-history')
+  const redirect = makeConfig({ liveDelivery: 'redirect' })
+  const leftover = path.join(redirect.liveRelayOutDir, 'neverExist1')
+  fs.mkdirSync(leftover, { recursive: true })
+  fs.writeFileSync(path.join(leftover, 'live.m3u8'), '#EXTM3U\n')
+  recordRelay(redirect.dataDir, 'liveEntry01', 'live')
+  recordRelay(redirect.dataDir, 'vodEntry001', 'vod')
+
+  await withServer(redirect, async (get) => {
+    assert.equal(await get('/live/liveEntry01/live.m3u8'), 404)
+    assert.equal(await get('/live/vodEntry001/live.m3u8'), 404)
+    assert.equal(await get('/live/vodEntry001/seg0.ts'), 404)
+  })
+  await withServer(makeConfig({ vodDelivery: 'relay' }), async (get) => {
+    assert.equal(await get('/live/neverExist1/live.m3u8'), 404)
+    assert.equal(await get('/live/liveEntry01/seg0.ts'), 404)
+  })
+
+  assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 0)
+  assert.equal(spawnMock.mock.calls.length, 0)
+})
+
+test('polling a playlist whose ffmpeg keeps exiting launches at most 4 times, also after a restart', async () => {
+  vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+  useExitingFfmpeg()
+  const config = makeConfig()
+  await withServer(config, async (get) => {
+    assert.equal(await get('/video/exitingLiv1'), 302)
+    for (let i = 0; i < 30; i++) {
+      await get('/live/exitingLiv1/live.m3u8')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(spawnMock.mock.calls.length, 4)
+
+    await simulateRestart('exitingLiv1')
+    assert.equal(await get('/live/exitingLiv1/live.m3u8'), 404)
+    assert.equal(spawnMock.mock.calls.length, 0)
+  })
+})
+
+test('a failing rebuild answers 404, is logged and is attempted at most 3 times', async () => {
+  const { recordRelay } = await import('../src/relay-history')
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+  const config = makeConfig({ vodDelivery: 'relay' })
+  recordRelay(config.dataDir, 'failingLiv1', 'live')
+  recordRelay(config.dataDir, 'failingVod1', 'vod')
+  const failures = () =>
+    warn.mock.calls.filter(([event]) => event === 'relay.rebuild.failed').length
+  vi.mocked(resolveVideoInfo).mockClear()
+  vi.mocked(resolveVideoInfo).mockRejectedValue(new Error('yt-dlp failed'))
+
+  await withServer(config, async (get) => {
+    assert.equal(await get('/live/failingVod1/live.m3u8'), 404)
+    assert.equal(failures(), 1)
+    for (let i = 0; i < 5; i++) {
+      assert.equal(await get('/live/failingLiv1/live.m3u8'), 404)
+    }
+  })
+
+  assert.equal(failures(), 4)
+  assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 4)
+})
+
+test('a rebuild removes the entry of an ended stream without launching ffmpeg', async () => {
+  const { rebuildLiveRelay } = await import('../src/live-relay')
+  const { recordRelay, getRelayHistory } = await import('../src/relay-history')
+  const config = makeConfig()
+  recordRelay(config.dataDir, 'endedLive01', 'live')
+  vi.mocked(resolveVideoInfo).mockResolvedValueOnce(VOD_INFO)
+
+  const result = await rebuildLiveRelay(config, 'endedLive01', false)
+
+  assert.ok(typeof result === 'object' && 'error' in result)
+  assert.equal(spawnMock.mock.calls.length, 0)
+  assert.equal(getRelayHistory(config.dataDir, 'endedLive01'), undefined)
+})
+
+test('a rebuild while the resolution failure is held spends no restart', async () => {
+  const { rebuildLiveRelay } = await import('../src/live-relay')
+  const { recordRelay, getRelayHistory } = await import('../src/relay-history')
+  const config = makeConfig()
+  recordRelay(config.dataDir, 'heldVideo01', 'live')
+  vi.mocked(isResolutionHeld).mockReturnValueOnce(true)
+
+  assert.equal(await rebuildLiveRelay(config, 'heldVideo01', false), 'refused')
+
+  assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 0)
+  assert.equal(
+    getRelayHistory(config.dataDir, 'heldVideo01')?.restarts.length,
+    0
+  )
 })
