@@ -134,7 +134,7 @@ Any combination is accepted.
 
 When `LIVE_DELIVERY=proxy` cannot start the republish, the server first falls back to `relay`: a `302` to the resolved manifest, which exposes the googlevideo URL. That step happens even with `DELIVERY_FALLBACK=none`. Only when no manifest is available does `DELIVERY_FALLBACK` apply.
 
-If ffmpeg of a live `proxy` stream exits while viewers are still fetching it (for example because the upstream URL expired), it is restarted into the same output directory with a freshly resolved URL. At most 3 restarts happen within any 10 minutes per stream. After that, or when the stream is no longer live, the relay is removed. The next media request (`/video/:videoId` or `.mp4`) starts a new one, which shares the same restart count.
+If ffmpeg of a live `proxy` stream exits while viewers are still fetching it (for example because the upstream URL expired), it is restarted into the same output directory with a freshly resolved URL. At most 3 restarts happen within any 10 minutes per stream. After that, the relay is removed. The next media request (`/video/:videoId` or `/:playlistId/:position`) starts a new one, which shares the same restart count. When the stream is no longer live, the relay is removed together with its record, so requests for its files do not rebuild it and the restart count starts over.
 
 The old `MEDIA_DELIVERY_MODE` and `LIVE_DELIVERY_MODE` variables were removed and there is no alias. The server refuses to start while either is set. Replace them as follows:
 

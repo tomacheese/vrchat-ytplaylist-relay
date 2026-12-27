@@ -703,8 +703,8 @@ export async function ensureLiveRelay(
 /**
  * Builds a relay again for a player still requesting its files.
  * @param segment - The request is for a `seg<N>.ts`, which only a VOD relay has
- * @returns `refused` if no such relay existed, the delivery mode disallows it, or the live
- *   restart bound is used up; nothing is resolved or spawned then
+ * @returns `refused` if no such relay existed, the delivery mode disallows it, a resolve failure
+ *   is held for the video, or the live restart bound is used up; nothing is resolved or spawned then
  * @throws If resolving the video fails
  */
 export async function rebuildLiveRelay(
