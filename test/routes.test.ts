@@ -2193,6 +2193,30 @@ describe('placeholder playlist', () => {
     assert.equal(vi.mocked(checkVod).mock.calls.length, 0)
   })
 
+  test.each([
+    'after=0',
+    'after=61',
+    'after=x',
+    'after=1&after=2',
+    'after[a]=1',
+  ])('refuses a segment with %s', async (query) => {
+    for (const base of ['/live/abcdefghijk', '/pl1/1/live']) {
+      const res = await get(`${base}/seg0.ts?${query}`)
+      assert.equal(res.status, 404)
+      assert.deepEqual(await res.json(), { error: 'invalid after' })
+    }
+  })
+
+  test('accepts a valid after and ignores it on other files', async () => {
+    for (const route of ['seg0.ts?after=3', 'seg0.ts']) {
+      const res = await get(`/live/abcdefghijk/${route}`)
+      assert.deepEqual(await res.json(), { error: 'unknown segment' })
+    }
+    const res = await get('/live/abcdefghijk/live.m3u8?after=0')
+    const body = await res.text()
+    assert.ok(!body.includes('invalid after'))
+  })
+
   test('answers a slow VOD with a session and keeps the client on it', async () => {
     const resolution = Promise.withResolvers<typeof vodInfo>()
     vi.mocked(resolveVideoInfo).mockReturnValue(resolution.promise)

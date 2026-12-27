@@ -21,7 +21,11 @@ import type { Phase } from './placeholder-screen'
 import { getResolveProgress } from './resolve-progress'
 import { checkVod } from './vod-check'
 import type { Verdict } from './vod-check'
-import { getVodRelayDurations, parseMediaPlaylist } from './vod-relay'
+import {
+  getVodRelayDurations,
+  parseMediaPlaylist,
+  TIMESTAMP_BASE_SECONDS,
+} from './vod-relay'
 
 const SEGMENT_SECONDS = 2
 /** Placeholder segments published ahead of the elapsed time. */
@@ -61,6 +65,11 @@ const FFMPEG_TIMEOUT_MS = 10_000
 const ELAPSED_STEP_SECONDS = 10
 /** Where the segment muxer starts the common segments' timestamps. */
 const MEDIA_START_SECONDS = 1.4
+/** Without it the content's first DTS and audio PTS step back a few tens of milliseconds. */
+const BOUNDARY_GAP_SECONDS = 0.05
+/** The format of the usual content, so the player sees no change at the boundary. */
+const FRAME_RATE = 60
+const CLIP_FRAMES = SEGMENT_SECONDS * FRAME_RATE
 
 /** A session that is over for its client: redirect it there, or answer with an error when `null`. */
 export interface Disconnect {
@@ -142,19 +151,19 @@ function noticeClip(config: AppConfig): string {
   return path.resolve(placeholderMediaDir(config), 'notice.ts')
 }
 
-/** Encoder options of one two-second picture, shared by the progress and notice screens. */
+/** Encoder options of one two-second picture, shared by every placeholder screen. */
 function clipArgs(art: string, filter: string, out: string): string[] {
+  // Filtered once and then repeated, so the cost does not grow with the frame count.
+  const repeat = `loop=loop=${String(CLIP_FRAMES - 1)}:size=1:start=0,setpts=N/${String(FRAME_RATE)}/TB`
   return [
-    '-loop',
-    '1',
-    '-framerate',
-    '10',
-    '-t',
-    String(SEGMENT_SECONDS),
     '-i',
     art,
     '-vf',
-    filter,
+    `${filter},scale=1920:1080,format=yuv420p,${repeat}`,
+    '-r',
+    String(FRAME_RATE),
+    '-frames:v',
+    String(CLIP_FRAMES),
     '-c:v',
     'libx264',
     '-preset',
@@ -164,7 +173,7 @@ function clipArgs(art: string, filter: string, out: string): string[] {
     '-pix_fmt',
     'yuv420p',
     '-g',
-    '20',
+    String(CLIP_FRAMES),
     '-muxdelay',
     '0',
     '-muxpreload',
@@ -213,32 +222,25 @@ export async function generatePlaceholderMedia(
       ),
       PENDING_LIMIT_MS
     )
+    const commonClip = path.join(dir, 'common-clip.ts')
+    await runFfmpeg(clipArgs(common, 'null', commonClip), PENDING_LIMIT_MS)
     const args = [
-      // A still picture: 10 fps keeps generation and rendering cheap.
-      '-loop',
-      '1',
-      '-framerate',
-      '10',
+      '-stream_loop',
+      String(SEGMENT_COUNT - 1),
       '-i',
-      common,
+      commonClip,
       '-f',
       'lavfi',
       '-i',
       'anullsrc=r=44100:cl=stereo',
+      '-map',
+      '0:v',
+      '-map',
+      '1:a',
       '-t',
       String(SEGMENT_COUNT * SEGMENT_SECONDS),
       '-c:v',
-      'libx264',
-      '-preset',
-      'ultrafast',
-      '-pix_fmt',
-      'yuv420p',
-      '-g',
-      '20',
-      '-keyint_min',
-      '20',
-      '-sc_threshold',
-      '0',
+      'copy',
       '-c:a',
       'aac',
       '-b:a',
@@ -277,6 +279,16 @@ function writeTitle(config: AppConfig, sessionId: string, title: string): void {
       { error }
     )
   }
+}
+
+/** How far content segments move so that they start right after `after` placeholder segments. */
+export function contentShiftSeconds(after: number): number {
+  return (
+    MEDIA_START_SECONDS +
+    after * SEGMENT_SECONDS +
+    BOUNDARY_GAP_SECONDS -
+    TIMESTAMP_BASE_SECONDS
+  )
 }
 
 /** Progress segments listed so far; frozen once the session settles. */
@@ -797,7 +809,15 @@ export function sessionPlaylist(
     ]).flat(),
     ...(outcome === null || notice
       ? []
-      : [...(outcome.lines ?? []), '#EXT-X-ENDLIST']),
+      : [
+          // Only relayed segments can be shifted, and the count is known only once settled.
+          ...(outcome.lines ?? []).map((line) =>
+            line.startsWith('/live/')
+              ? `${line}?after=${String(progressCount(session))}`
+              : line
+          ),
+          '#EXT-X-ENDLIST',
+        ]),
     '',
   ].join('\n')
 }

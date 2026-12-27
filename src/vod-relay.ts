@@ -11,7 +11,7 @@ import { padContinuity } from './ts-continuity'
 const PLAYLIST_FILE_NAME = 'live.m3u8'
 
 /** Keeps B-frame DTS non-negative, so ffmpeg never shifts the first segment alone. */
-const TIMESTAMP_BASE_SECONDS = 1
+export const TIMESTAMP_BASE_SECONDS = 1
 
 /** Time allowed to fetch and mux one segment. */
 const SEGMENT_TIMEOUT_MS = 30_000
@@ -35,8 +35,9 @@ interface VodRelayState {
   videoStarts: number[]
   /** Start time (s) of each audio segment: cumulative EXTINF of the audio playlist, computed independently of video. */
   audioStarts: number[]
-  done: Set<number>
-  inflight: Map<number, Promise<string>>
+  /** Muxed segments by index, shifted copies by file name. */
+  done: Set<number | string>
+  inflight: Map<number | string, Promise<string>>
   prefetchWindow: number
   prefetchConcurrency: number
   /** Segment indices waiting for a prefetch slot, nearest first. */
@@ -258,6 +259,67 @@ function getSegment(state: VodRelayState, k: number): Promise<string> {
   return pending
 }
 
+/** Writes a copy of muxed segment k whose timestamps are `shiftSeconds` later. */
+async function shiftSegment(
+  state: VodRelayState,
+  k: number,
+  shiftSeconds: number,
+  file: string
+): Promise<void> {
+  const source = await getSegment(state, k)
+  try {
+    await runFfmpeg([
+      '-copyts',
+      '-itsoffset',
+      shiftSeconds.toFixed(3),
+      '-i',
+      source,
+      '-map',
+      '0',
+      '-c',
+      'copy',
+      '-muxdelay',
+      '0',
+      '-muxpreload',
+      '0',
+      '-f',
+      'mpegts',
+      `${file}.tmp`,
+    ])
+    const shifted = await fs.promises.readFile(`${file}.tmp`)
+    await fs.promises.writeFile(`${file}.tmp`, padContinuity(shifted))
+    await fs.promises.rename(`${file}.tmp`, file)
+    const { size } = await fs.promises.stat(file)
+    state.bytes += size
+  } finally {
+    await fs.promises.rm(`${file}.tmp`, { force: true })
+  }
+}
+
+/** Like `getSegment`, for the shifted copy. In flight from the start, so a teardown waits for it. */
+function getShiftedSegment(
+  state: VodRelayState,
+  k: number,
+  shiftSeconds: number
+): Promise<string> {
+  const name = `seg${String(k)}.shift${String(Math.round(shiftSeconds * 1000))}.ts`
+  const file = path.join(state.outDir, name)
+  if (state.done.has(name)) return Promise.resolve(file)
+  let pending = state.inflight.get(name)
+  if (!pending) {
+    pending = shiftSegment(state, k, shiftSeconds, file)
+      .then(() => {
+        state.done.add(name)
+        return file
+      })
+      .finally(() => {
+        state.inflight.delete(name)
+      })
+    state.inflight.set(name, pending)
+  }
+  return pending
+}
+
 /** Tears down a videoId's VOD relay and deletes the muxed files. */
 export function stopVodRelay(videoId: string): Promise<void> {
   const state = vods.get(videoId)
@@ -312,10 +374,12 @@ function pumpPrefetch(videoId: string, state: VodRelayState): void {
  * Also prefetches the following `prefetchWindow` segments in the background, at most `prefetchConcurrency` at a time.
  * The requested segment never waits for a prefetch slot, and each request replaces the not-yet-started window,
  * so a seek isn't delayed by prefetching for the previous position.
+ * With `shiftSeconds`, returns a copy of the segment with its timestamps that much later.
  */
 export async function ensureVodSegment(
   videoId: string,
-  index: number
+  index: number,
+  shiftSeconds?: number
 ): Promise<string | null> {
   const state = vods.get(videoId)
   if (!state || index >= state.video.segments.length) return null
@@ -327,7 +391,10 @@ export async function ensureVodSegment(
     { length: Math.max(0, last - index) },
     (_, i) => index + 1 + i
   ).filter((k) => !state.done.has(k) && !state.inflight.has(k))
-  const requested = getSegment(state, index)
+  const requested =
+    shiftSeconds === undefined
+      ? getSegment(state, index)
+      : getShiftedSegment(state, index, shiftSeconds)
   pumpPrefetch(videoId, state)
   let file: string
   try {

@@ -347,6 +347,48 @@ test('ensureVodSegment shifts the whole segment by its video start and keeps onl
   bodies['https://a.example/audio.m3u8'] = mediaPlaylist('https://a.example/s')
 })
 
+test('ensureVodSegment serves a shifted, padded copy that concurrent requests share', async () => {
+  const { ensureVodSegment } = await import('../src/vod-relay')
+  const outDir = await prepareRelay({ vodPrefetchWindow: 0 })
+  padMock.mockClear()
+
+  const [a, b] = await Promise.all([
+    ensureVodSegment('testVideo01', 0, 6.45),
+    ensureVodSegment('testVideo01', 0, 6.45),
+  ])
+  assert.equal(a, path.join(outDir, 'seg0.shift6450.ts'))
+  assert.equal(b, a)
+  assert.equal(await ensureVodSegment('testVideo01', 0, 6.45), a)
+  assert.equal(spawnMock.mock.calls.length, 2)
+  const args = spawnMock.mock.calls[1][1]
+  assert.deepEqual(args.slice(args.indexOf('-copyts'), args.indexOf('-map')), [
+    '-copyts',
+    '-itsoffset',
+    '6.450',
+    '-i',
+    path.join(outDir, 'seg0.ts'),
+  ])
+  assert.equal(padMock.mock.calls.length, 2)
+  assert.deepEqual(
+    fs.readdirSync(outDir).toSorted((a, b) => a.localeCompare(b)),
+    ['live.m3u8', 'seg0.shift6450.ts', 'seg0.ts']
+  )
+})
+
+test('stopVodRelay waits for a shift whose segment is still being muxed', async () => {
+  const { ensureVodSegment, stopVodRelay } = await import('../src/vod-relay')
+  const outDir = await prepareRelay({ vodPrefetchWindow: 0 })
+  const { release } = holdVideoSegments()
+
+  const requested = ensureVodSegment('testVideo01', 0, 6.45)
+  const stopped = stopVodRelay('testVideo01')
+  release(0)
+  await requested
+  await stopped
+
+  assert.ok(!fs.existsSync(outDir))
+})
+
 test('ensureVodRelay returns an error when the video and audio segment counts differ', async () => {
   bodies['https://a.example/audio.m3u8'] =
     '#EXTM3U\n#EXTINF:5.0,\nhttps://a.example/only\n'

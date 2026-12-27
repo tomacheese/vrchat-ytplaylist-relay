@@ -412,6 +412,8 @@ test('the first ensureLiveRelay removes only relay-generated leftovers and never
   fs.mkdirSync(stale, { recursive: true })
   fs.writeFileSync(path.join(stale, 'live0.ts'), 'old segment')
   fs.writeFileSync(path.join(stale, 'live.m3u8'), '#EXTM3U')
+  fs.writeFileSync(path.join(stale, 'seg0.shift6450.ts'), 'shifted')
+  fs.writeFileSync(path.join(stale, 'seg1.shift6450.ts.tmp'), 'partial')
 
   // Unrelated entries, as if LIVE_RELAY_OUT_DIR were misconfigured (not deleted)
   fs.writeFileSync(path.join(root, 'state.json'), '{}')
