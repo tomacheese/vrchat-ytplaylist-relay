@@ -601,6 +601,26 @@ test('a hanging cookie run ends after the cookie timeout', async () => {
   )
 })
 
+test('a placeholder resolution gives the cookie run the overall timeout', async () => {
+  const { scriptPath, cookiesPath } = cookieFake('hang-with-cookies')
+  vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+  vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
+  vi.spyOn(logger, 'info').mockImplementation(() => undefined)
+  await assert.rejects(
+    resolveVideoJson('abcdefghijk', {
+      ytdlpPath: scriptPath,
+      timeoutMs: 1500,
+      cookiesTimeoutMs: 500,
+      cookiesFile: cookiesPath,
+      trackProgress: true,
+    }),
+    {
+      code: 'ETIMEDOUT',
+      message: 'yt-dlp timed out after 1500ms for video abcdefghijk',
+    }
+  )
+})
+
 test('a timed-out anonymous run is followed by the cookie run', async () => {
   const { scriptPath, cookiesPath, invocations } = cookieFake(
     'hang-without-cookies'

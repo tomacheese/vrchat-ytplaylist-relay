@@ -465,10 +465,14 @@ async function runYtdlp(
         ],
         {
           ...options,
-          timeoutMs: Math.min(
-            options.cookiesTimeoutMs ?? options.timeoutMs,
-            options.timeoutMs
-          ),
+          // A placeholder covers the wait, so its retry may outlast a slow PO Token or JavaScript challenge.
+          timeoutMs:
+            progressVideoId === undefined
+              ? Math.min(
+                  options.cookiesTimeoutMs ?? options.timeoutMs,
+                  options.timeoutMs
+                )
+              : options.timeoutMs,
         },
         contextLabel,
         logger.newOperationId(),
