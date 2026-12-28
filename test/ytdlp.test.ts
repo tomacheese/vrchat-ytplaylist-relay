@@ -491,7 +491,9 @@ for (const [name, run] of operations) {
     const cookiesIndex = withCookie.indexOf(COOKIES_FLAG)
     assert.equal(withCookie[cookiesIndex + 1], cookiesPath)
     assert.ok(withCookie.lastIndexOf(EXTRACTOR_ARGS_FLAG) < cookiesIndex)
-    assert.deepEqual(youtubeArgs(withCookie), [YOUTUBE_POT_ARGS])
+    assert.deepEqual(youtubeArgs(withCookie), [
+      'youtube:player_client=default,-tv_samsung,web_embedded;fetch_pot=always',
+    ])
     assert.equal(plain.includes(COOKIES_FLAG), false)
     assert.equal(warnSpy.mock.calls.length, 1)
     const [event, , fields] = warnSpy.mock.calls[0]

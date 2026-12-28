@@ -390,21 +390,24 @@ async function runYtdlp(
   }
   // tv_samsung makes resolution slow enough to hit the timeout.
   // yt-dlp keeps only the last `youtube:` value, so all youtube args share one.
-  let youtubeArgs = 'youtube:player_client=default,-tv_samsung'
-  const extractorArgs: string[] = []
-  if (options.potBaseUrl) {
-    extractorArgs.push(
-      '--extractor-args',
-      `youtubepot-bgutilhttp:base_url=${options.potBaseUrl}`
-    )
-    youtubeArgs += ';fetch_pot=always'
+  const extractorArgs = (playerClients: string): string[] => {
+    let youtubeArgs = `youtube:player_client=${playerClients}`
+    const result: string[] = []
+    if (options.potBaseUrl) {
+      result.push(
+        '--extractor-args',
+        `youtubepot-bgutilhttp:base_url=${options.potBaseUrl}`
+      )
+      youtubeArgs += ';fetch_pot=always'
+    }
+    result.push('--extractor-args', youtubeArgs)
+    return result
   }
-  extractorArgs.push('--extractor-args', youtubeArgs)
   const operationId = logger.newOperationId()
   try {
     return await timed(
       spawnYtdlp(
-        [...extractorArgs, ...args],
+        [...extractorArgs('default,-tv_samsung'), ...args],
         options,
         contextLabel,
         operationId,
@@ -453,7 +456,13 @@ async function runYtdlp(
     )
     return await timed(
       spawnYtdlp(
-        [...extractorArgs, '--cookies', cookiesFile, ...args],
+        // The signed-in default clients return no HLS; web_embedded does, for videos that allow embedding.
+        [
+          ...extractorArgs('default,-tv_samsung,web_embedded'),
+          '--cookies',
+          cookiesFile,
+          ...args,
+        ],
         {
           ...options,
           timeoutMs: Math.min(

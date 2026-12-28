@@ -3,7 +3,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import { clearResolveCache, resolveVideoInfo } from '../src/live-resolve'
 
 let tmpDir: string | undefined
@@ -395,6 +395,7 @@ test('resolveVideoInfo returns hlsMasterManifestUrl: null when no m3u8_native fo
   const { scriptPath } = makeFakeYtdlp(tmpDir, {
     json: { is_live: false, formats: [{ protocol: 'https' }] },
   })
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
   const info = await resolveVideoInfo('v1', {
     ytdlpPath: scriptPath,
@@ -404,6 +405,11 @@ test('resolveVideoInfo returns hlsMasterManifestUrl: null when no m3u8_native fo
   })
 
   assert.equal(info.hlsMasterManifestUrl, null)
+  const events = warn.mock.calls.map(
+    ([line]) => (JSON.parse(line as string) as { event: string }).event
+  )
+  warn.mockRestore()
+  assert.deepEqual(events, ['media.hls_manifest.missing'])
 })
 
 test('resolveVideoInfo propagates failures and does not cache them (retries yt-dlp on next call)', async () => {

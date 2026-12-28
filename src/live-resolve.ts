@@ -225,6 +225,13 @@ export async function resolveVideoInfo(
         durationSeconds: raw.duration,
       }),
     }
+    if (!isLive && hls.url === null) {
+      logger.warn(
+        'media.hls_manifest.missing',
+        'yt-dlp succeeded but returned no HLS manifest',
+        { video_id: videoId }
+      )
+    }
     // A later run may get one: yt-dlp's cookie attempt succeeds without HLS formats.
     if (isLive || info.hlsMasterManifestUrl !== null) {
       resolveCache.set(videoId, { info, fetchedAt: Date.now() })
