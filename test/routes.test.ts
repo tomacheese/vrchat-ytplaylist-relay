@@ -23,6 +23,7 @@ import {
 import {
   hasFreshResolution,
   isResolutionHeld,
+  isVideoUnplayable,
   resolveVideoInfo,
 } from '../src/live-resolve'
 import { buildManifest, persistSlotState } from '../src/manifest-store'
@@ -51,6 +52,7 @@ vi.mock('../src/live-resolve', async (importOriginal) => {
     ...actual,
     resolveVideoInfo: vi.fn(),
     isResolutionHeld: vi.fn(actual.isResolutionHeld),
+    isVideoUnplayable: vi.fn(actual.isVideoUnplayable),
     hasFreshResolution: vi.fn(actual.hasFreshResolution),
   }
 })
@@ -665,18 +667,38 @@ describe('GET /:playlistId/random', () => {
       }
     })
 
-    test('replaces a track whose resolution failed', async () => {
+    test('keeps a track that is only held back after a failure', async () => {
       assert.equal(await from(0), '/pl1/0')
       vi.mocked(isResolutionHeld).mockImplementation((id) => id === 'v1')
       try {
-        assert.equal(await from(0.99), '/pl1/1')
+        assert.equal(await from(0.99), '/pl1/0')
       } finally {
         vi.mocked(isResolutionHeld).mockReturnValue(false)
       }
     })
 
+    test('replaces a removed or private track', async () => {
+      assert.equal(await from(0), '/pl1/0')
+      vi.mocked(isVideoUnplayable).mockImplementation((id) => id === 'v1')
+      try {
+        assert.equal(await from(0.99), '/pl1/1')
+      } finally {
+        vi.mocked(isVideoUnplayable).mockReturnValue(false)
+      }
+    })
+
+    test('keeps the pick on a late request for the previous one', async () => {
+      assert.equal(await from(0), '/pl1/0')
+      later(100)
+      assert.equal(await from(0.99), '/pl1/1')
+      await fetch(`${baseUrl}/pl1/0.mp4`, { redirect: 'manual' })
+      assert.equal(await from(0), '/pl1/1')
+    })
+
     test('forgets the pick when another track is played directly', async () => {
       assert.equal(await from(0), '/pl1/0')
+      // Past the time in which a request for the previous pick counts as left over.
+      later(30)
       await fetch(`${baseUrl}/pl1/1.mp4`, { redirect: 'manual' })
       assert.equal(await from(0.99), '/pl1/1')
     })

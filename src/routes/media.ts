@@ -1,37 +1,37 @@
 import { Router } from 'express'
 import { PLAYLIST_ID_PATTERN, isPlaylistAllowed } from '../config'
 import type { AppConfig } from '../config'
-import { isResolutionHeld } from '../live-resolve'
+import { isVideoUnplayable } from '../live-resolve'
 import { resolveAndServe } from '../media-delivery'
-import { recentlyFailed } from '../placeholder'
 import { getManifestForClient, resolveVideoIdForPosition } from '../refresh'
 import type { ManifestTrack } from '../types'
 
 const POSITION_PATTERN = /^(\d+)(?:\.mp4)?$/
 /** How long a track of unknown length, such as a live stream, stays the pick. */
 const UNKNOWN_DURATION_HOLD_MS = 10 * 60_000
+/** How long after a new pick a request for the previous one still counts as left over from it. */
+const LEFTOVER_REQUEST_MS = 30_000
 
 interface Pick {
   position: number
+  pickedAt: number
   until: number
+  previous?: number
 }
 
-async function isBroken(
+async function isUnplayable(
   config: AppConfig,
   playlistId: string,
   position: number
 ): Promise<boolean> {
   const resolved = await resolveVideoIdForPosition(config, playlistId, position)
-  return (
-    'videoId' in resolved &&
-    (isResolutionHeld(resolved.videoId) ||
-      recentlyFailed(config, resolved.videoId))
-  )
+  return 'videoId' in resolved && isVideoUnplayable(resolved.videoId)
 }
 
 /**
  * The track all viewers of the Playlist get until it has run its length, so that a retry, a reload or
- * a late joiner does not split them. A track that cannot be played is replaced at once.
+ * a late joiner does not split them. Only a track nobody can play is replaced early: after any other
+ * failure some viewers may still be playing it through the fallback.
  */
 async function pickTrack(
   config: AppConfig,
@@ -39,14 +39,13 @@ async function pickTrack(
   playlistId: string,
   tracks: ManifestTrack[]
 ): Promise<number> {
-  const previous = picks.get(playlistId)
-  const broken =
-    previous && (await isBroken(config, playlistId, previous.position))
+  const seen = picks.get(playlistId)
+  const gone = seen && (await isUnplayable(config, playlistId, seen.position))
   // Another request may have replaced it while this one waited.
-  if (broken && picks.get(playlistId) === previous) picks.delete(playlistId)
   const pick = picks.get(playlistId)
   if (
     pick &&
+    !(gone && pick === seen) &&
     Date.now() < pick.until &&
     tracks.some((track) => track.position === pick.position)
   ) {
@@ -56,6 +55,8 @@ async function pickTrack(
     tracks[Math.floor(Math.random() * tracks.length)]
   picks.set(playlistId, {
     position,
+    previous: pick?.position,
+    pickedAt: Date.now(),
     until: Date.now() + (duration ? duration * 1000 : UNKNOWN_DURATION_HOLD_MS),
   })
   return position
@@ -130,7 +131,13 @@ export function mediaRouter(config: AppConfig): Router {
         }
         const { videoId } = resolved
         // A track chosen by hand is what the viewers watch now.
-        if (picks.get(playlistId)?.position !== position) {
+        const pick = picks.get(playlistId)
+        if (
+          pick &&
+          position !== pick.position &&
+          (position !== pick.previous ||
+            Date.now() - pick.pickedAt >= LEFTOVER_REQUEST_MS)
+        ) {
           picks.delete(playlistId)
         }
 

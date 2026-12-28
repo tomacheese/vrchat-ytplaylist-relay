@@ -259,6 +259,16 @@ export async function resolveVideoInfo(
   }
 }
 
+/** Whether the video was found removed or private, so that nobody can play it from anywhere. */
+export function isVideoUnplayable(videoId: string): boolean {
+  const held = heldFailures.get(videoId)
+  return (
+    held !== undefined &&
+    Date.now() < held.until &&
+    isPermanentVideoError(held.error)
+  )
+}
+
 /** Whether `resolveVideoInfo` would answer from its cache without running yt-dlp. */
 export function hasFreshResolution(
   videoId: string,
