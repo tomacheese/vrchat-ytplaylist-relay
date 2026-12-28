@@ -175,7 +175,7 @@ async function fetchBuffer(
   return Buffer.from(await res.arrayBuffer())
 }
 
-/** Whether a source URL fetch was refused, which the same URL will keep doing. */
+/** Whether a source URL fetch got any 4xx status, including ones that may pass later (408, 429). */
 function isExpiredSourceError(err: unknown): boolean {
   return /^HTTP 4\d\d /.test((err as Error).message)
 }

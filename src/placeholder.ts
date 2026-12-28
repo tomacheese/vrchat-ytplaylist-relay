@@ -5,7 +5,11 @@ import path from 'node:path'
 import type { AppConfig } from './config'
 import { muxSource } from './dash'
 import { ensureLiveRelay } from './live-relay'
-import { hasFreshResolution, isResolutionHeld } from './live-resolve'
+import {
+  dropResolution,
+  hasFreshResolution,
+  isResolutionHeld,
+} from './live-resolve'
 import type { ResolvedVideoInfo } from './live-resolve'
 import { ResolveAbandonedError } from './resolve-queue'
 import { logger } from './logger'
@@ -623,7 +627,10 @@ async function contentLines(
     const res = await fetch(url, {
       signal: AbortSignal.timeout(config.ytdlpTimeoutMs),
     })
-    if (!res.ok) throw new Error(`HTTP ${String(res.status)} fetching playlist`)
+    if (!res.ok) {
+      if (res.status >= 400 && res.status < 500) dropResolution(videoId)
+      throw new Error(`HTTP ${String(res.status)} fetching playlist`)
+    }
     const playlist = parseMediaPlaylist(await res.text(), url)
     // fMP4 after a TS placeholder is unverified.
     if (playlist.init !== null) throw new Error('EXT-X-MAP is not supported')

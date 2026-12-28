@@ -45,6 +45,7 @@ const resolveCache = new Map<string, CacheEntry>()
 /** googlevideo URLs expire after 6 hours, so nothing older is ever worth keeping. */
 const MAX_CACHE_AGE_MS = 6 * 60 * 60_000
 const MAX_CACHE_ENTRIES = 200
+const MIN_DROP_AGE_MS = 5 * 60_000
 
 /** The cached resolution, unless it is older than the TTL for its kind. */
 function freshResolution(
@@ -75,9 +76,16 @@ function cacheResolution(videoId: string, info: ResolvedVideoInfo): void {
   }
 }
 
-/** Call when a resolved source URL stopped working, so that the next call runs yt-dlp again. */
+/**
+ * Call when a resolution cannot be used: a source URL was refused, or it lacks the kind of source a
+ * relay has to be rebuilt from. The next call then runs yt-dlp again. A resolution younger than 5
+ * minutes is kept, so that a lasting refusal or mismatch cannot run yt-dlp on every request.
+ */
 export function dropResolution(videoId: string): void {
-  resolveCache.delete(videoId)
+  const cached = resolveCache.get(videoId)
+  if (cached && Date.now() - cached.fetchedAt >= MIN_DROP_AGE_MS) {
+    resolveCache.delete(videoId)
+  }
 }
 interface Callers {
   /** One per caller; the run is given up once all of them answer false while it is queued. */

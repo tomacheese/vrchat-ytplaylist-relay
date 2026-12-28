@@ -677,7 +677,7 @@ test('a VOD resolution outlives the live TTL until it is dropped, a live one doe
   const options = {
     timeoutMs: 5000,
     cacheTtlMs: 1000,
-    vodCacheTtlMs: 10_000,
+    vodCacheTtlMs: 1_000_000,
     maxConcurrent: 3,
   }
   const resolveBoth = async () => {
@@ -695,17 +695,23 @@ test('a VOD resolution outlives the live TTL until it is dropped, a live one doe
   try {
     await resolveBoth()
     vi.setSystemTime(startedAt + 5000)
-    assert.equal(hasFreshResolution('vodVideo001', 1000, 10_000), true)
-    assert.equal(hasFreshResolution('liveVideo01', 1000, 10_000), false)
+    assert.equal(hasFreshResolution('vodVideo001', 1000, 1_000_000), true)
+    assert.equal(hasFreshResolution('liveVideo01', 1000, 1_000_000), false)
     await resolveBoth()
     assert.equal(readAttemptCount(vod.countPath), 1)
     assert.equal(readAttemptCount(live.countPath), 2)
 
+    // Too young to be dropped.
+    dropResolution('vodVideo001')
+    await resolveBoth()
+    assert.equal(readAttemptCount(vod.countPath), 1)
+
+    vi.setSystemTime(startedAt + 300_000)
     dropResolution('vodVideo001')
     await resolveBoth()
     assert.equal(readAttemptCount(vod.countPath), 2)
 
-    vi.setSystemTime(startedAt + 20_000)
+    vi.setSystemTime(startedAt + 2_000_000)
     await resolveBoth()
     assert.equal(readAttemptCount(vod.countPath), 3)
   } finally {
