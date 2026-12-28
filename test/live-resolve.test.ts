@@ -606,3 +606,60 @@ test.each([
 
   assert.equal(isVideoUnplayable('v1'), unplayable)
 })
+
+test('resolveVideoInfo picks and caches the DASH streams of a VOD without HLS', async () => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-live-resolve-test-'))
+  const dashFormat = (
+    name: string,
+    container: string,
+    fields: Record<string, unknown>
+  ) => ({
+    protocol: 'https',
+    url: `https://g.example/${name}`,
+    container,
+    ...fields,
+  })
+  const video = (name: string, height: number, vcodec: string) =>
+    dashFormat(name, 'mp4_dash', { height, vcodec, acodec: 'none' })
+  const audio = (name: string, fields: Record<string, unknown>) =>
+    dashFormat(name, 'm4a_dash', {
+      vcodec: 'none',
+      acodec: 'mp4a.40.2',
+      ...fields,
+    })
+  const { scriptPath, countPath } = makeFakeYtdlp(tmpDir, {
+    json: {
+      is_live: false,
+      formats: [
+        video('v720', 720, 'avc1.640020'),
+        video('v1080', 1080, 'avc1.64002A'),
+        video('vp9', 2160, 'vp09.00.51.08'),
+        audio('dub', { abr: 160, language_preference: -1 }),
+        audio('low', { abr: 48, language_preference: 10 }),
+        audio('original', { abr: 129, language_preference: 10 }),
+        audio('drc', {
+          abr: 130,
+          language_preference: 10,
+          format_id: '140-drc',
+        }),
+      ],
+    },
+  })
+  const options = {
+    ytdlpPath: scriptPath,
+    timeoutMs: 5000,
+    cacheTtlMs: 60_000,
+    maxConcurrent: 3,
+  }
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+  const info = await resolveVideoInfo('v1', options)
+  await resolveVideoInfo('v1', options)
+  warn.mockRestore()
+
+  assert.deepEqual(info.dash, {
+    videoUrl: 'https://g.example/v1080',
+    audioUrl: 'https://g.example/original',
+  })
+  assert.equal(readAttemptCount(countPath), 1)
+})

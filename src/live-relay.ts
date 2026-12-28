@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { VIDEO_ID_PATTERN } from './config'
 import type { AppConfig } from './config'
+import { muxSource } from './dash'
 import { KeyedMutex } from './lock'
 import { logger } from './logger'
 import { isResolutionHeld, resolveVideoInfo } from './live-resolve'
@@ -613,22 +614,21 @@ async function startLiveRelay(
   }
 
   const info = await resolveFor(config, videoId, required === 'live')
+  const source = muxSource(info)
   if (required !== undefined) {
-    const matches =
-      required === 'live' ? info.isLive : info.hlsIsMaster && !info.isLive
+    const matches = required === 'live' ? info.isLive : source !== null
     if (!matches) {
       if (required === 'live') forgetRelay(config.dataDir, videoId)
       return { error: `video is no longer a ${required} relay source` }
     }
   }
+  // VOD whose audio is separate from its video: mux per segment on demand instead of keeping an
+  // ffmpeg process alive (`vod-relay.ts`).
+  if (source !== null) {
+    return ensureVodRelay(config, videoId, outDir, source)
+  }
   if (!info.hlsMasterManifestUrl) {
     return { error: 'failed to resolve HLS manifest' }
-  }
-
-  // VOD without a single audio-bearing variant (hlsIsMaster): mux per segment on demand instead
-  // of keeping an ffmpeg process alive (`vod-relay.ts`).
-  if (info.hlsIsMaster && !info.isLive) {
-    return ensureVodRelay(config, videoId, outDir, info.hlsMasterManifestUrl)
   }
 
   await fs.promises.mkdir(outDir, { recursive: true })

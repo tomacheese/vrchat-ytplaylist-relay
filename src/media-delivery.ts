@@ -1,6 +1,7 @@
 import path from 'node:path'
 import type { Response } from 'express'
 import type { AppConfig, DeliveryMechanism } from './config'
+import { muxSource } from './dash'
 import { ensureLiveRelay } from './live-relay'
 import { resolveVideoInfo } from './live-resolve'
 import type { ResolvedVideoInfo } from './live-resolve'
@@ -149,11 +150,11 @@ function serveRepublish(
 }
 
 /**
- * "relay" delivery. Without an HLS manifest the failure policy applies.
+ * "relay" delivery. Without an HLS manifest or DASH streams the failure policy applies.
  * If a single AVC1 variant with audio was found, 302 to its URL.
  * Otherwise (YouTube VOD keeps audio in a separate rendition and the AVC1 variant is video-only,
  * so AVPro would play silently) mux segments with audio into MPEG-TS via ffmpeg and serve them
- * (same route as Live "proxy"; see `vod-relay.ts`).
+ * (same route as Live "proxy"; see `vod-relay.ts`). A VOD with only DASH streams is muxed the same way.
  */
 function serveRelay(
   config: AppConfig,
@@ -162,14 +163,14 @@ function serveRelay(
   info: ResolvedVideoInfo,
   res: Response
 ): void {
-  if (!info.hlsMasterManifestUrl) {
-    fail(config, videoId, res, 'relay', 'failed to resolve HLS manifest')
-    return
-  }
-  if (info.hlsIsMaster && !info.isLive) {
+  if (muxSource(info) !== null) {
     serveRepublish(config, videoId, liveProxyTarget, res, (message, error) => {
       fail(config, videoId, res, 'relay', message, error)
     })
+    return
+  }
+  if (!info.hlsMasterManifestUrl) {
+    fail(config, videoId, res, 'relay', 'failed to resolve HLS manifest')
     return
   }
   res.redirect(302, info.hlsMasterManifestUrl)

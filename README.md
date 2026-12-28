@@ -10,7 +10,7 @@ The Playlist order is fetched from YouTube on demand. Each video's `position` ne
 - pnpm 11.23.0
 - `yt-dlp` on PATH, or its executable path in `YTDLP_PATH`
 - `deno` on PATH as well when running locally and fetching YouTube data
-- `ffmpeg` for `proxy`, Live `proxy`, or VOD `relay` that muxes a separate audio rendition
+- `ffmpeg` for `proxy`, Live `proxy`, or VOD `relay` that muxes separate audio and video
 - With `PLACEHOLDER_PLAYLIST`, an `ffmpeg` with the `drawtext` filter and the Noto Sans CJK fonts in `/usr/share/fonts/opentype/noto` (Debian / Ubuntu `fonts-noto-cjk`)
 
 The Dockerfile bundles Node.js, Deno, ffmpeg, and the yt-dlp standalone binary.
@@ -129,7 +129,7 @@ Any combination is accepted.
 | Mechanism  | Behavior                                                                                                                                                                  | Requirements                                            |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
 | `redirect` | Returns an HTTP `302` to the YouTube watch URL. When both kinds are `redirect`, the video is not resolved at all                                                          | None                                                    |
-| `relay`    | `302` to a URL that serves the HLS resolved by server-side yt-dlp. For VOD with a separate audio rendition, the requested segment is muxed with ffmpeg on delivery        | yt-dlp. For VOD muxing, ffmpeg and temporary disk space |
+| `relay`    | `302` to a URL that serves the HLS resolved by server-side yt-dlp. For VOD with a separate audio rendition, or with no HLS but AVC1 and AAC DASH streams, the requested segment is muxed with ffmpeg on delivery        | yt-dlp. For VOD muxing, ffmpeg and temporary disk space |
 | `proxy`    | VOD is downloaded and served from the disk cache. The first request for an uncached video blocks until the download finishes. Live HLS is republished locally with ffmpeg | yt-dlp, ffmpeg, disk space                              |
 
 `DELIVERY_FALLBACK` applies to every failure, whatever the video kind: yt-dlp cannot resolve the video, no usable HLS manifest exists, relay setup fails (including the VOD muxing session), and a VOD `proxy` download fails. With `youtube` the response is a `302` to the YouTube watch URL, with `none` it is a `502`.
@@ -229,7 +229,7 @@ services:
 - The plugin in the image and the provider are released as a pair. Keep the provider image tag equal to `BGUTIL_POT_PROVIDER_VERSION` in the `Dockerfile`; a major version mismatch makes the plugin refuse to use the provider.
 - When `YTDLP_POT_BASE_URL` is set, the relay also passes `fetch_pot=always` for the `youtube` extractor, so a player PO Token is requested on every player API request by a client the provider supports. With yt-dlp's default (`auto`), web-family clients never request one, and the bot check hits exactly that request.
 - When `YTDLP_POT_BASE_URL` is unset, the relay adds no PO Token arguments to yt-dlp.
-- The relay always passes `player_client=default,-tv_samsung` to yt-dlp, because `tv_samsung` makes resolution slow enough to hit the timeout. The cookie retry also adds `web_embedded`: the signed-in default clients return no HLS formats, and `web_embedded` does, but only for videos that allow embedding. To change the selection, edit `src/ytdlp.ts`.
+- The relay always passes `player_client=default,-tv_samsung` to yt-dlp, because `tv_samsung` makes resolution slow enough to hit the timeout. The cookie retry also adds `web_embedded`: the signed-in default clients return no HLS formats, and `web_embedded` does, but only for videos that allow embedding. With `VOD_DELIVERY=relay`, a VOD that still has no HLS is muxed from its DASH streams. To change the selection, edit `src/ytdlp.ts`.
 - The image enables yt-dlp's cache of the preprocessed YouTube player (`docker/yt-dlp-plugins/`), which yt-dlp leaves off. Without it every run that solves a JavaScript challenge parses the player again, which can exceed the cookie attempt's time limit on a small host. The cache lives in the container (`/root/.cache/yt-dlp`), so the first such run after a recreation or a new player version is still slow. It is cleared when a self-update changes the yt-dlp version; `yt-dlp --rm-cache-dir` clears it by hand.
 - Without cookies, the remaining default client is normally `visionos`, which obtains no PO Token even when `YTDLP_POT_BASE_URL` is set.
 - How yt-dlp behaves when the provider is unreachable or fails to generate a token is not verified with `fetch_pot=always`, so a provider outage may fail resolutions. The relay does not log yt-dlp's stderr on success; check the provider container's logs.

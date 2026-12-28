@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AppConfig } from './config'
+import { DASH_HEAD_BYTES, parseDashIndex } from './dash'
+import type { DashSource } from './dash'
 import { attr, fetchAvc1Master, toHttpsUrl } from './hls-filter'
 import { logger } from './logger'
 import { recordRelay } from './relay-history'
@@ -20,7 +22,22 @@ const SEGMENT_TIMEOUT_MS = 30_000
 interface ParsedPlaylist {
   /** `#EXT-X-MAP` init segment URL (fMP4); null for TS. */
   init: string | null
-  segments: { url: string; duration: number }[]
+  segments: {
+    url: string
+    duration: number
+    /** DASH only: bytes `[first, end)` of `url` that hold the segment. */
+    range?: [number, number]
+    /** DASH audio only: where the segment starts inside `range` (s). */
+    seek?: number
+  }[]
+}
+
+/** The video and audio of one VOD, cut into the same number of segments. */
+interface MuxSource {
+  video: ParsedPlaylist
+  audio: ParsedPlaylist
+  videoInit: Buffer | null
+  audioInit: Buffer | null
 }
 
 /** Per-videoId VOD relay state. Segments are muxed one at a time on request. */
@@ -138,10 +155,22 @@ function segmentStarts(segments: { duration: number }[]): number[] {
   })
 }
 
-/** Fetches a URL and returns the body. */
-async function fetchBuffer(url: string, timeoutMs: number): Promise<Buffer> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
-  if (!res.ok) throw new Error(`HTTP ${String(res.status)} fetching ${url}`)
+/** Fetches a URL, or its bytes `[first, end)`, and returns the body. */
+async function fetchBuffer(
+  url: string,
+  timeoutMs: number,
+  range?: [number, number]
+): Promise<Buffer> {
+  const res = await fetch(url, {
+    signal: AbortSignal.timeout(timeoutMs),
+    ...(range && {
+      headers: { range: `bytes=${String(range[0])}-${String(range[1] - 1)}` },
+    }),
+  })
+  // A 200 to a range request would be the whole file.
+  if (!res.ok || (range && res.status !== 206)) {
+    throw new Error(`HTTP ${String(res.status)} fetching ${url}`)
+  }
   return Buffer.from(await res.arrayBuffer())
 }
 
@@ -174,6 +203,75 @@ function runFfmpeg(args: string[]): Promise<void> {
   })
 }
 
+/** Reads an HLS master's AVC1 variant and audio rendition. Null if it has no AVC1 variant. */
+async function hlsMuxSource(
+  masterUrl: string,
+  timeoutMs: number
+): Promise<MuxSource | null> {
+  const master = await fetchAvc1Master(masterUrl, timeoutMs)
+  if (master === null) return null
+  const urls = pickPlaylistUrls(master)
+  const [videoText, audioText] = await Promise.all([
+    fetchBuffer(urls.video, timeoutMs),
+    fetchBuffer(urls.audio, timeoutMs),
+  ])
+  const video = parseMediaPlaylist(videoText.toString('utf8'), urls.video)
+  const audio = parseMediaPlaylist(audioText.toString('utf8'), urls.audio)
+  if (video.segments.length !== audio.segments.length) {
+    throw new Error('video and audio segment counts differ')
+  }
+  const [videoInit, audioInit] = await Promise.all([
+    video.init === null ? null : fetchBuffer(video.init, timeoutMs),
+    audio.init === null ? null : fetchBuffer(audio.init, timeoutMs),
+  ])
+  return { video, audio, videoInit, audioInit }
+}
+
+/**
+ * One segment per video fragment. Audio fragments are about twice as long, so each segment takes
+ * the ones it overlaps and ffmpeg cuts the audio out of them.
+ */
+async function dashMuxSource(
+  source: DashSource,
+  timeoutMs: number
+): Promise<MuxSource> {
+  const [video, audio] = await Promise.all(
+    [source.videoUrl, source.audioUrl].map(async (url) =>
+      parseDashIndex(await fetchBuffer(url, timeoutMs, [0, DASH_HEAD_BYTES]))
+    )
+  )
+  const audioSegments = video.fragments.map((v, i) => {
+    const last = i === video.fragments.length - 1
+    const overlapping = audio.fragments.filter(
+      (a) =>
+        a.start + a.duration > v.start &&
+        (last || a.start < v.start + v.duration)
+    )
+    const first = overlapping.at(0)
+    const end = overlapping.at(-1)
+    if (!first || !end) throw new Error('audio is shorter than video')
+    return {
+      url: source.audioUrl,
+      duration: v.duration,
+      range: [first.range[0], end.range[1]] as [number, number],
+      seek: v.start - first.start,
+    }
+  })
+  return {
+    video: {
+      init: null,
+      segments: video.fragments.map((v) => ({
+        url: source.videoUrl,
+        duration: v.duration,
+        range: v.range,
+      })),
+    },
+    audio: { init: null, segments: audioSegments },
+    videoInit: video.init,
+    audioInit: audio.init,
+  }
+}
+
 /**
  * Fetches video and audio segment k and muxes them into one MPEG-TS with `-c copy`.
  * YouTube audio segments start at time 0, so the playlist start time is supplied instead.
@@ -186,10 +284,35 @@ async function produceSegment(
   k: number,
   file: string
 ): Promise<void> {
-  const [video, audio] = await Promise.all([
-    fetchBuffer(state.video.segments[k].url, SEGMENT_TIMEOUT_MS),
-    fetchBuffer(state.audio.segments[k].url, SEGMENT_TIMEOUT_MS),
-  ])
+  const videoSegment = state.video.segments[k]
+  const audioSegment = state.audio.segments[k]
+  const [video, audio] = await Promise.all(
+    [videoSegment, audioSegment].map((s) =>
+      fetchBuffer(s.url, SEGMENT_TIMEOUT_MS, s.range)
+    )
+  )
+  const { seek } = audioSegment
+  // The last segment keeps whatever audio is left.
+  const last = k === state.video.segments.length - 1
+  const cutAudio =
+    seek === undefined
+      ? []
+      : [
+          '-ss',
+          seek.toFixed(3),
+          ...(last ? [] : ['-t', audioSegment.duration.toFixed(3)]),
+        ]
+  // A DASH video fragment keeps its absolute time, which `-output_ts_offset` would add again. The
+  // audio frame that starts before the cut already ended the previous segment.
+  const rebase =
+    seek === undefined
+      ? []
+      : [
+          '-copypriorss:a',
+          '0',
+          '-bsf:v',
+          'setts=pts=PTS-STARTPTS:dts=DTS-STARTPTS',
+        ]
   const videoSrc = path.join(state.outDir, `v${String(k)}.src`)
   const audioSrc = path.join(state.outDir, `a${String(k)}.src`)
   try {
@@ -208,6 +331,7 @@ async function produceSegment(
       videoSrc,
       '-itsoffset',
       (state.audioStarts[k] - state.videoStarts[k]).toFixed(3),
+      ...cutAudio,
       '-i',
       audioSrc,
       '-map',
@@ -216,6 +340,7 @@ async function produceSegment(
       '1:a:0',
       '-c',
       'copy',
+      ...rebase,
       '-f',
       'mpegts',
       '-output_ts_offset',
@@ -493,7 +618,7 @@ export async function evictVodRelays(config: AppConfig): Promise<void> {
 }
 
 /**
- * For a VOD whose audio is a separate rendition, builds a complete VOD playlist (with
+ * For a VOD whose audio is a separate rendition (an HLS master URL) or a separate DASH file, builds a complete VOD playlist (with
  * `#EXT-X-ENDLIST`, durations from the original video segments' EXTINF). Segments are only made
  * on request, so initial latency is just fetching the playlists, and the player treats it as VOD
  * from the start and can seek. No ffmpeg process is kept running.
@@ -502,7 +627,7 @@ export async function ensureVodRelay(
   config: AppConfig,
   videoId: string,
   outDir: string,
-  masterUrl: string
+  source: string | DashSource
 ): Promise<{ outDir: string; playlistFileName: string } | { error: string }> {
   const operationId = logger.newOperationId()
   const startedAt = performance.now()
@@ -512,35 +637,18 @@ export async function ensureVodRelay(
 
   let state: VodRelayState
   try {
-    const master = await fetchAvc1Master(masterUrl, config.ytdlpTimeoutMs)
-    if (master === null) {
+    const media =
+      typeof source === 'string'
+        ? await hlsMuxSource(source, config.ytdlpTimeoutMs)
+        : await dashMuxSource(source, config.ytdlpTimeoutMs)
+    if (media === null) {
       return { error: `no AVC1 HLS variant found for video ${videoId}` }
     }
-    const urls = pickPlaylistUrls(master)
-    const [videoText, audioText] = await Promise.all([
-      fetchBuffer(urls.video, config.ytdlpTimeoutMs),
-      fetchBuffer(urls.audio, config.ytdlpTimeoutMs),
-    ])
-    const video = parseMediaPlaylist(videoText.toString('utf8'), urls.video)
-    const audio = parseMediaPlaylist(audioText.toString('utf8'), urls.audio)
-    if (video.segments.length !== audio.segments.length) {
-      throw new Error('video and audio segment counts differ')
-    }
-    const [videoInit, audioInit] = await Promise.all([
-      video.init === null
-        ? null
-        : fetchBuffer(video.init, config.ytdlpTimeoutMs),
-      audio.init === null
-        ? null
-        : fetchBuffer(audio.init, config.ytdlpTimeoutMs),
-    ])
+    const { video, audio } = media
     state = {
       operationId,
       outDir,
-      video,
-      audio,
-      videoInit,
-      audioInit,
+      ...media,
       videoStarts: segmentStarts(video.segments),
       audioStarts: segmentStarts(audio.segments),
       done: new Set(),
