@@ -21,7 +21,7 @@ export interface ResolvedVideoInfo {
   /**
    * True when `hlsMasterManifestUrl` is the master manifest itself (no single variant with audio
    * could be chosen). In relay mode, VOD then muxes the master's AVC1 variant and audio rendition
-   * into MPEG-TS per segment with ffmpeg (`vod-relay.ts`).
+   * into MPEG-TS per segment with ffmpeg (`vod-relay.ts`); see `muxSource` for DASH.
    */
   hlsIsMaster: boolean
   /** Length of the video as yt-dlp reports it; absent for live streams. */

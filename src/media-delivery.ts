@@ -218,7 +218,8 @@ function serveLiveProxy(
  * - "relay": 302-redirect to the HLS manifest URL resolved by yt-dlp (a single AVC1 variant with audio).
  *   Without a single variant, Live redirects to YouTube's raw master manifest URL.
  *   For VOD the audio is a separate rendition and AVPro would play silently, so segments are muxed
- *   into MPEG-TS with audio and served (same republish route as Live "proxy").
+ *   into MPEG-TS with audio and served (same republish route as Live "proxy"). A VOD without HLS
+ *   is muxed the same way from its DASH streams.
  * - "proxy" (VOD): the backend downloads and caches the video with yt-dlp (media-cache.ts)
  *   and serves the bytes itself. The response blocks until the download finishes,
  *   so it may exceed the client timeout.
@@ -231,7 +232,7 @@ function serveLiveProxy(
  * `PLACEHOLDER_PLAYLIST` (VOD "relay" only): a slow resolution of a confirmed VOD is answered with a
  * placeholder session instead (`placeholder.ts`).
  *
- * Failures (resolve error, no HLS manifest, relay setup, VOD download) follow `DELIVERY_FALLBACK`, whatever
+ * Failures (resolve error, no usable stream, relay setup, VOD download) follow `DELIVERY_FALLBACK`, whatever
  * the video kind, so the policy never depends on knowing the kind first.
  *
  * For VOD "proxy" and the background cache, while a TTL-expired file is being re-downloaded, the previously

@@ -18,7 +18,7 @@ export const TIMESTAMP_BASE_SECONDS = 1
 /** Time allowed to fetch and mux one segment. */
 const SEGMENT_TIMEOUT_MS = 30_000
 
-/** The parts of an HLS media playlist needed for muxing. */
+/** The segments of one HLS media playlist or DASH file, as needed for muxing. */
 interface ParsedPlaylist {
   /** `#EXT-X-MAP` init segment URL (fMP4); null for TS. */
   init: string | null
@@ -274,7 +274,8 @@ async function dashMuxSource(
 
 /**
  * Fetches video and audio segment k and muxes them into one MPEG-TS with `-c copy`.
- * YouTube audio segments start at time 0, so the playlist start time is supplied instead.
+ * For DASH, the audio is cut out of the fragments that overlap the video fragment.
+ * YouTube HLS audio segments start at time 0, so the playlist start time is supplied instead.
  * The output is shifted once with `-output_ts_offset`: an absolute `-itsoffset` on the MPEG-TS video input is not reliably honored.
  * Only the video/audio EXTINF rounding difference stays on the audio input's `-itsoffset`.
  * For fMP4, the init segment is prepended.
@@ -618,9 +619,9 @@ export async function evictVodRelays(config: AppConfig): Promise<void> {
 }
 
 /**
- * For a VOD whose audio is a separate rendition (an HLS master URL) or a separate DASH file, builds a complete VOD playlist (with
- * `#EXT-X-ENDLIST`, durations from the original video segments' EXTINF). Segments are only made
- * on request, so initial latency is just fetching the playlists, and the player treats it as VOD
+ * For a VOD whose audio is a separate rendition (an HLS master URL) or a separate DASH file,
+ * builds a complete VOD playlist (with `#EXT-X-ENDLIST`, durations from the original video
+ * segments). Segments are only made on request, so initial latency is just fetching the indexes, and the player treats it as VOD
  * from the start and can seek. No ffmpeg process is kept running.
  */
 export async function ensureVodRelay(

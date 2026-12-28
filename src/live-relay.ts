@@ -11,6 +11,7 @@ import {
   consumeRestart,
   forgetRelay,
   getRelayHistory,
+  getRelayKind,
   recordRelay,
   resetRelayHistoryForTests,
   type RelayKind,
@@ -614,7 +615,14 @@ async function startLiveRelay(
   }
 
   const info = await resolveFor(config, videoId, required === 'live')
-  const source = muxSource(info, required === 'live' ? undefined : required)
+  let source = muxSource(info, required === 'live' ? undefined : required)
+  if (required === undefined) {
+    // The source the video was last muxed from, so that viewers keep the same segment boundaries.
+    const previous = getRelayKind(config.dataDir, videoId)
+    if (previous === 'vod' || previous === 'dash') {
+      source = muxSource(info, previous) ?? source
+    }
+  }
   if (required !== undefined) {
     const matches = required === 'live' ? info.isLive : source !== null
     if (!matches) {
@@ -722,7 +730,7 @@ export async function rebuildLiveRelay(
       : getVodRelay(videoId)
     if (current) return 'error' in current ? current : 'rebuilt'
 
-    const kind = getRelayHistory(config.dataDir, videoId)?.kind
+    const kind = getRelayKind(config.dataDir, videoId)
     const allowed =
       kind === 'vod' || kind === 'dash'
         ? config.vodDelivery === 'relay'
