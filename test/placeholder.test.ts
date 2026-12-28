@@ -675,6 +675,44 @@ describe('which segment is served', () => {
     )
   })
 
+  test('a picture that finishes late does not replace a newer one as the fallback', async () => {
+    const { ChildProcess, spawn } = await import('node:child_process')
+    const held: (() => void)[] = []
+    vi.mocked(spawn).mockImplementation((_command, args, options) => {
+      const child = new ChildProcess()
+      const out = (args as string[]).at(-1) ?? ''
+      const finish = (): void => {
+        fs.writeFileSync(path.join(String(options.cwd), out), 'rendered')
+        child.emit('close', 0)
+      }
+      // Remuxes finish at once; pictures when the test says so.
+      if ((args as string[]).includes('libx264')) held.push(finish)
+      else setImmediate(finish)
+      return child
+    })
+    const stage = (name: string): void => {
+      observeResolveLine('abcdefghijk', `[youtube] x: Downloading ${name}`)
+    }
+    startResolveAttempt('abcdefghijk', false)
+    const id = await create()
+    stage('player API JSON')
+    const second = serve(id, 0)
+    held[1]()
+    await second
+    held[0]()
+    await settleRenders()
+    stage('m3u8 information')
+    await serve(id, 1)
+
+    const inputs = vi
+      .mocked(spawn)
+      .mock.calls.map((c) => c[1] as string[])
+      .filter((a) => a.includes('-itsoffset'))
+      .map((a) => after(a, '-i'))
+    assert.equal(inputs.length, 2)
+    assert.equal(inputs[1], inputs[0])
+  })
+
   test('serves the common segment without remembering it until a picture exists', async () => {
     const ffmpeg = await fakeFfmpeg()
     ffmpeg.codes.push(1, 1)

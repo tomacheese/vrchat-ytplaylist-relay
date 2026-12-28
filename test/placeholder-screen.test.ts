@@ -114,6 +114,13 @@ test('screenTitle does not split a Latin word', () => {
   assert.equal(screenTitle('あいうえお abc', width, 150, 3), 'あいうえお\nabc')
 })
 
+test('screenTitle does not start a line with closing punctuation', () => {
+  assert.equal(
+    screenTitle('あ'.repeat(5) + '】い', width, 135, 3),
+    'ああああ\nあ】い'
+  )
+})
+
 test('durations and lengths', () => {
   assert.equal(formatDuration(4075), '4.1秒')
   assert.equal(formatDuration(9960), '10秒')

@@ -55,6 +55,8 @@ const BARS = [
   [1016, 200],
 ]
 
+const NO_LINE_START = '、。，．」』】）〕］｝！？・ー…)]},.!?'
+
 export const TITLE_WIDTH = 392
 export const TITLE_LINES = 3
 
@@ -113,7 +115,11 @@ export function screenTitle(
       const current = lines.at(-1) ?? []
       const space = current.lastIndexOf(' ')
       const splitsWord = /[!-~]/.test(character) && space > 0
-      const word = splitsWord ? current.splice(space).slice(1) : []
+      let word = splitsWord ? current.splice(space).slice(1) : []
+      // Closing punctuation takes the character before it along.
+      if (NO_LINE_START.includes(character) && current.length > 1) {
+        word = current.splice(-1)
+      }
       lines.push(word)
       used = 0
       for (const moved of word) used += width(moved)

@@ -116,6 +116,9 @@ interface Session {
   clips: Map<string, Promise<string>>
   /** The newest finished picture. */
   lastClip: string | null
+  /** Renders requested so far, and which of them `lastClip` came from. */
+  renders: number
+  lastClipRender: number
   /** Segment files by index. */
   segments: Map<number, Promise<string>>
   /** True once a playlist with the real content has been served. */
@@ -843,10 +846,15 @@ function requestClip(
   }
 
   activeRenders++
+  const order = ++session.renders
   const name = `clip-${randomUUID()}.ts`
   const clip = renderClip(config, session.id, filter, thumbnail, name)
     .then((file) => {
-      if (!notice) session.lastClip = file
+      // An older picture can finish after a newer one.
+      if (!notice && order > session.lastClipRender) {
+        session.lastClip = file
+        session.lastClipRender = order
+      }
       return file
     })
     .catch((error: unknown) => {
@@ -944,6 +952,8 @@ function openSession(
     preparing: false,
     clips: new Map(),
     lastClip: null,
+    renders: 0,
+    lastClipRender: 0,
     segments: new Map(),
     contentListed: false,
     outcome: null,
