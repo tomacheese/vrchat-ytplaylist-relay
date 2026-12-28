@@ -85,8 +85,13 @@ function pruneRecentFailures(): void {
   }
 }
 
+/** Whether background resolutions are on hold after bot detection. */
+export function warmupsPaused(): boolean {
+  return Date.now() < warmupsPausedUntil
+}
+
 /** Drops the queued warm-ups too; a later Playlist refresh schedules them again. */
-function pauseWarmups(): void {
+export function pauseWarmups(): void {
   warmupsPausedUntil = Date.now() + BOT_DETECTION_COOLDOWN_MS
   for (const { videoId } of relayWarmupQueue.splice(0)) {
     scheduledRelayWarmups.delete(videoId)
@@ -158,7 +163,7 @@ function scheduleRelayWarmups(
   playlistId: string,
   entries: Awaited<ReturnType<typeof fetchPlaylistEntries>>
 ): void {
-  if (Date.now() < warmupsPausedUntil) return
+  if (warmupsPaused()) return
   const longEntries = entries
     .filter(
       (entry) =>

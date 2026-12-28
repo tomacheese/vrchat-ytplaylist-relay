@@ -3,8 +3,14 @@ import { PLAYLIST_ID_PATTERN, isPlaylistAllowed } from '../config'
 import type { AppConfig } from '../config'
 import { isVideoUnplayable } from '../live-resolve'
 import { resolveAndServe, resolveVideoInfoFor } from '../media-delivery'
-import { getManifestForClient, resolveVideoIdForPosition } from '../refresh'
+import {
+  getManifestForClient,
+  pauseWarmups,
+  resolveVideoIdForPosition,
+  warmupsPaused,
+} from '../refresh'
 import type { ManifestTrack } from '../types'
+import { isBotDetectionError, isPermanentVideoError } from '../ytdlp'
 
 const POSITION_PATTERN = /^(\d+)(?:\.mp4)?$/
 /** How long a track of unknown length, such as a live stream, stays the pick. */
@@ -45,7 +51,7 @@ function prefetchNext(
   pick: Pick
 ): void {
   const isCurrent = (): boolean => picks.get(playlistId) === pick
-  if (!isCurrent()) return
+  if (!isCurrent() || warmupsPaused()) return
   pick.next = randomTrack(tracks).position
   resolveVideoIdForPosition(config, playlistId, pick.next)
     .then(async (resolved) => {
@@ -54,7 +60,11 @@ function prefetchNext(
       }
     })
     // The viewer's own request reports the failure.
-    .catch(() => undefined)
+    .catch((err: unknown) => {
+      if (isBotDetectionError(err)) pauseWarmups()
+      // The failure hold is shorter than a long track, so it cannot be relied on at the draw.
+      if (isPermanentVideoError(err)) pick.next = undefined
+    })
 }
 
 /**

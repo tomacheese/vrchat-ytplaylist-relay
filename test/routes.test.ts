@@ -32,6 +32,7 @@ import {
   placeholderMediaDir,
 } from '../src/placeholder'
 import { primeManifestCacheForTests } from '../src/refresh'
+import { YtdlpError } from '../src/ytdlp'
 import { checkVod } from '../src/vod-check'
 
 /** Parses a JSON log line as an object so field assertions can use it. */
@@ -675,6 +676,34 @@ describe('GET /:playlistId/random', () => {
         )
         later(71)
         assert.equal(await from(0), '/pl1/0')
+      })
+
+      const failPrefetch = async (stderr: string): Promise<void> => {
+        vi.mocked(resolveVideoInfo).mockRejectedValue(
+          new YtdlpError('yt-dlp failed', stderr)
+        )
+        await prefetch()
+        await vi.waitFor(() => {
+          assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 1)
+        })
+      }
+
+      test('is not used after its resolution found it removed', async () => {
+        assert.equal(await from(0), '/pl1/0')
+        vi.spyOn(Math, 'random').mockReturnValue(0.99)
+        await failPrefetch('ERROR: Video unavailable')
+        later(71)
+        assert.equal(await from(0), '/pl1/0')
+      })
+
+      test('is not resolved while bot detection pauses background work', async () => {
+        assert.equal(await from(0), '/pl1/0')
+        vi.spyOn(Math, 'random').mockReturnValue(0.99)
+        await failPrefetch('Sign in to confirm you’re not a bot')
+        later(71)
+        assert.equal(await from(0.99), '/pl1/1')
+        await prefetch()
+        assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 1)
       })
 
       test('is forgotten when a track is chosen by hand', async () => {
