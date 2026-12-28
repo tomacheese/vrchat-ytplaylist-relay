@@ -55,6 +55,8 @@ ARG BGUTIL_POT_PROVIDER_VERSION=2.0.2
 RUN mkdir -p /etc/yt-dlp/plugins \
   && curl -fL -o /etc/yt-dlp/plugins/bgutil-ytdlp-pot-provider.zip "https://github.com/Brainicism/bgutil-ytdlp-pot-provider/releases/download/${BGUTIL_POT_PROVIDER_VERSION}/bgutil-ytdlp-pot-provider.zip"
 
+COPY docker/yt-dlp-plugins /etc/yt-dlp/plugins
+
 COPY --from=deno /deno /usr/local/bin/deno
 
 COPY --from=pnpm /opt/pnpm /opt/pnpm
