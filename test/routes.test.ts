@@ -13,6 +13,7 @@ import {
 } from 'vitest'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
+import { markPlaybackStarted } from '../src/playback-started'
 import { createApp } from '../src/app'
 import type { AppConfig } from '../src/config'
 import {
@@ -585,36 +586,84 @@ describe('GET /:playlistId/random', () => {
     [0.99, '/pl1/1'],
   ])('redirects to the selected track (random=%s)', async (value, location) => {
     const random = vi.spyOn(Math, 'random').mockReturnValue(value)
+    // Past the expiry of the pick the previous case left.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() + (value + 1) * 2 * 3_600_000)
     try {
       const res = await requestRandom('pl1')
       assert.equal(res.status, 302)
       assert.equal(res.headers.get('location'), location)
     } finally {
+      vi.useRealTimers()
       random.mockRestore()
     }
   })
 
-  test('shares a pick between clients until one of them asks again', async () => {
-    const random = vi.spyOn(Math, 'random').mockReturnValue(0)
-    const from = async (ip: string) => {
-      const res = await fetch(`${baseUrl}/pl1/random`, {
+  describe('shared pick', () => {
+    const playlistId = 'plShared'
+
+    beforeEach(() => {
+      primeManifestCacheForTests(playlistId, {
+        playlistId,
+        generation: 1,
+        updatedAt: Date.now(),
+        tracks: [0, 1, 2].map((position) => ({ position, title: '' })),
+      })
+      config.playlists.push({ playlistId, displayName: 'Shared' })
+      vi.useFakeTimers({ toFake: ['Date'] })
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+      config.playlists.pop()
+    })
+
+    /** The track `ip` gets when a new draw would pick `draw`. */
+    async function from(ip: string, draw = 0): Promise<string | null> {
+      vi.spyOn(Math, 'random').mockReturnValue(draw)
+      const res = await fetch(`${baseUrl}/${playlistId}/random`, {
         redirect: 'manual',
         headers: { 'x-forwarded-for': ip },
       })
       return res.headers.get('location')
     }
-    try {
-      // The second request of one client always draws anew, whatever earlier tests left behind.
-      await from('192.0.2.1')
-      assert.equal(await from('192.0.2.1'), '/pl1/0')
-      random.mockReturnValue(0.99)
-      assert.equal(await from('192.0.2.2'), '/pl1/0')
-      assert.equal(await from('192.0.2.1'), '/pl1/1')
-      random.mockReturnValue(0)
-      assert.equal(await from('192.0.2.2'), '/pl1/1')
-    } finally {
-      random.mockRestore()
+
+    /** Hands `ip` a 100 s video and lets `seconds` pass. */
+    function watch(seconds: number, ...ips: string[]): void {
+      for (const ip of ips) markPlaybackStarted(ip, 100)
+      vi.setSystemTime(Date.now() + seconds * 1000)
     }
+
+    test('a viewer asking again keeps what the others watch', async () => {
+      // Past the expiry of any pick an earlier test left.
+      vi.setSystemTime(Date.now() + 2 * 3_600_000)
+      assert.equal(await from('owner'), '/plShared/0')
+      assert.equal(await from('viewer'), '/plShared/0')
+      // A retry of a failed load, then a reload in the middle of the video.
+      assert.equal(await from('viewer', 0.9), '/plShared/0')
+      watch(50, 'owner', 'viewer')
+      assert.equal(await from('viewer', 0.9), '/plShared/0')
+      assert.equal(await from('late', 0.9), '/plShared/0')
+    })
+
+    test('the owner skips after having played, and the others follow', async () => {
+      vi.setSystemTime(Date.now() + 4 * 3_600_000)
+      assert.equal(await from('owner'), '/plShared/0')
+      assert.equal(await from('viewer'), '/plShared/0')
+      assert.equal(await from('owner', 0.4), '/plShared/0')
+      watch(20, 'owner', 'viewer')
+      assert.equal(await from('owner', 0.4), '/plShared/1')
+      assert.equal(await from('viewer', 0.9), '/plShared/1')
+    })
+
+    test('any viewer moves on once the video has ended', async () => {
+      vi.setSystemTime(Date.now() + 6 * 3_600_000)
+      assert.equal(await from('owner'), '/plShared/0')
+      assert.equal(await from('viewer'), '/plShared/0')
+      watch(100, 'viewer')
+      assert.equal(await from('viewer', 0.4), '/plShared/1')
+    })
   })
 
   test('returns 404 for a Playlist outside the allowlist', async () => {

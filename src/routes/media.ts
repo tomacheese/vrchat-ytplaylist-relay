@@ -2,10 +2,54 @@ import { Router } from 'express'
 import { PLAYLIST_ID_PATTERN, isPlaylistAllowed } from '../config'
 import type { AppConfig } from '../config'
 import { resolveAndServe } from '../media-delivery'
+import { forgetPlayback, hasFinished, hasPlayed } from '../playback-started'
 import { getManifestForClient, resolveVideoIdForPosition } from '../refresh'
 
 const POSITION_PATTERN = /^(\d+)(?:\.mp4)?$/
-const SHARED_PICK_MS = 10 * 60_000
+// Owners replace a pick long before; this only ends one whose owner left.
+const SHARED_PICK_MS = 60 * 60_000
+
+interface Pick {
+  position: number
+  expiresAt: number
+  /** The first client that got the pick: in a synced player, most likely the one who can skip. */
+  owner: string
+  servedTo: Set<string>
+}
+
+/**
+ * Returns the track shared by the Playlist's viewers. Only the owner can replace it by asking again,
+ * after having played it; another viewer can once the content it was handed has ended.
+ */
+function pickTrack(
+  picks: Map<string, Pick>,
+  playlistId: string,
+  tracks: { position: number }[],
+  ip: string
+): number {
+  const pick = picks.get(playlistId)
+  if (
+    pick &&
+    pick.expiresAt > Date.now() &&
+    tracks.some((track) => track.position === pick.position)
+  ) {
+    const again = pick.servedTo.has(ip)
+    const replaces =
+      again && (hasFinished(ip) || (pick.owner === ip && hasPlayed(ip)))
+    if (!replaces) {
+      pick.servedTo.add(ip)
+      return pick.position
+    }
+  }
+  const { position } = tracks[Math.floor(Math.random() * tracks.length)]
+  picks.set(playlistId, {
+    position,
+    expiresAt: Date.now() + SHARED_PICK_MS,
+    owner: ip,
+    servedTo: new Set([ip]),
+  })
+  return position
+}
 
 /**
  * GET /{playlistId}/{position}
@@ -21,11 +65,8 @@ const SHARED_PICK_MS = 10 * 60_000
  */
 export function mediaRouter(config: AppConfig): Router {
   const router = Router()
-  // Viewers of one play each request /random, so a pick is shared until a client that has it asks again.
-  const picks = new Map<
-    string,
-    { position: number; expiresAt: number; servedTo: Set<string> }
-  >()
+  // Viewers of one play each request /random, so the pick is shared between them.
+  const picks = new Map<string, Pick>()
 
   // Must precede "/:playlistId/:positionFile", which would reject "random" as an invalid position.
   router.get('/:playlistId/random', (req, res, next) => {
@@ -47,24 +88,9 @@ export function mediaRouter(config: AppConfig): Router {
           return
         }
         const ip = req.ip ?? ''
-        let pick = picks.get(playlistId)
-        const position = pick?.position
-        if (
-          !pick ||
-          pick.expiresAt <= Date.now() ||
-          pick.servedTo.has(ip) ||
-          tracks.every((track) => track.position !== position)
-        ) {
-          pick = {
-            position:
-              tracks[Math.floor(Math.random() * tracks.length)].position,
-            expiresAt: Date.now() + SHARED_PICK_MS,
-            servedTo: new Set(),
-          }
-          picks.set(playlistId, pick)
-        }
-        pick.servedTo.add(ip)
-        res.redirect(302, `/${encodeURIComponent(playlistId)}/${pick.position}`)
+        const position = pickTrack(picks, playlistId, tracks, ip)
+        forgetPlayback(ip)
+        res.redirect(302, `/${encodeURIComponent(playlistId)}/${position}`)
       })
       .catch(next)
   })

@@ -6,6 +6,7 @@ import type { AppConfig } from './config'
 import { ensureLiveRelay } from './live-relay'
 import { hasFreshResolution, isResolutionHeld } from './live-resolve'
 import type { ResolvedVideoInfo } from './live-resolve'
+import { markPlaybackStarted } from './playback-started'
 import { ResolveAbandonedError } from './resolve-queue'
 import { logger } from './logger'
 import { triggerBackgroundDownload } from './media-cache'
@@ -334,6 +335,14 @@ function contentSeconds(lines: string[]): number {
   return Math.round(total * 1000) / 1000
 }
 
+/** Whether viewers who started with the session can still be watching its content. */
+function isPlaying({ outcome }: Session): boolean {
+  return Boolean(
+    outcome?.lines &&
+    Date.now() < outcome.at + contentSeconds(outcome.lines) * 1000
+  )
+}
+
 /** Settles a pending session once; later results are ignored. */
 function settle(
   session: Session,
@@ -399,13 +408,20 @@ function removeSession(config: AppConfig, id: string): void {
  * Makes room at the session cap. A session with a live notice may still be redirecting a viewer, so it
  * stays; one with a failure notice stays while its clients are captured.
  */
-function removeOldestFailure(config: AppConfig): boolean {
+function makeRoom(config: AppConfig): boolean {
   for (const [id, { outcome, notice }] of sessions) {
     if (
       outcome?.lines === null &&
       (notice === null ||
         (notice === 'failure' && Date.now() - outcome.at >= NOTICE_CAPTURE_MS))
     ) {
+      removeSession(config, id)
+      return true
+    }
+  }
+  // Then the oldest playable one nobody has fetched lately: a late joiner of it goes unaligned.
+  for (const [id, { outcome, lastAccessedAt }] of sessions) {
+    if (outcome?.lines && Date.now() - lastAccessedAt >= MIN_RETENTION_MS) {
       removeSession(config, id)
       return true
     }
@@ -429,7 +445,8 @@ function sweep(config: AppConfig): void {
   const retention = Math.max(config.liveRelayIdleTtlMs, MIN_RETENTION_MS)
   for (const [id, session] of sessions) {
     expirePending(session)
-    if (session.outcome === null) continue
+    // Players stop fetching a finished playlist, so idleness alone does not end a playing session.
+    if (session.outcome === null || isPlaying(session)) continue
     const lastUsed = Math.max(session.lastAccessedAt, session.outcome.at)
     if (Date.now() - lastUsed >= retention) removeSession(config, id)
   }
@@ -451,12 +468,12 @@ export function capturedSession(
     if (session.videoId !== videoId) continue
     const { outcome } = session
     const window = session.notice ? NOTICE_CAPTURE_MS : CAPTURE_MS
-    // A newcomer joins playable content too: without the placeholder its timeline would be shifted.
-    const captured = session.members.has(ip)
-      ? outcome === null || Date.now() - outcome.at < window
-      : Boolean(outcome?.lines) &&
-        Date.now() - (outcome?.at ?? 0) < config.manifestCacheTtlMs
-    if (captured) {
+    // While the content plays, everyone gets the same placeholder prefix: viewers sync by playlist time.
+    if (
+      isPlaying(session) ||
+      (session.members.has(ip) &&
+        (outcome === null || Date.now() - outcome.at < window))
+    ) {
       join(session, ip)
       return id
     }
@@ -681,7 +698,7 @@ function openSession(
   resolution: Promise<ResolvedVideoInfo>,
   checking = false
 ): string | null {
-  if (sessions.size >= MAX_SESSIONS && !removeOldestFailure(config)) {
+  if (sessions.size >= MAX_SESSIONS && !makeRoom(config)) {
     logger.warn(
       'placeholder.session.limit_reached',
       'No placeholder session is free; taking the normal path',
@@ -848,6 +865,7 @@ export function sessionPlaylist(
   }
   if (!notice && outcome !== null && outcome.lines !== null) {
     logContentListed(session, outcome.at)
+    markPlaybackStarted(ip, contentSeconds(outcome.lines))
   }
   return [
     '#EXTM3U',
