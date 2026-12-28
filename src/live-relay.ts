@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { VIDEO_ID_PATTERN } from './config'
 import type { AppConfig } from './config'
+import { muxSource } from './dash'
 import { KeyedMutex } from './lock'
 import { logger } from './logger'
 import { isResolutionHeld, resolveVideoInfo } from './live-resolve'
@@ -10,6 +11,7 @@ import {
   consumeRestart,
   forgetRelay,
   getRelayHistory,
+  getRelayKind,
   recordRelay,
   resetRelayHistoryForTests,
   type RelayKind,
@@ -613,22 +615,28 @@ async function startLiveRelay(
   }
 
   const info = await resolveFor(config, videoId, required === 'live')
+  let source = muxSource(info, required === 'live' ? undefined : required)
+  if (required === undefined) {
+    // The source the video was last muxed from, so that viewers keep the same segment boundaries.
+    const previous = getRelayKind(config.dataDir, videoId)
+    if (previous === 'vod' || previous === 'dash') {
+      source = muxSource(info, previous) ?? source
+    }
+  }
   if (required !== undefined) {
-    const matches =
-      required === 'live' ? info.isLive : info.hlsIsMaster && !info.isLive
+    const matches = required === 'live' ? info.isLive : source !== null
     if (!matches) {
       if (required === 'live') forgetRelay(config.dataDir, videoId)
       return { error: `video is no longer a ${required} relay source` }
     }
   }
+  // VOD whose audio is separate from its video: mux per segment on demand instead of keeping an
+  // ffmpeg process alive (`vod-relay.ts`).
+  if (source !== null) {
+    return ensureVodRelay(config, videoId, outDir, source)
+  }
   if (!info.hlsMasterManifestUrl) {
     return { error: 'failed to resolve HLS manifest' }
-  }
-
-  // VOD without a single audio-bearing variant (hlsIsMaster): mux per segment on demand instead
-  // of keeping an ffmpeg process alive (`vod-relay.ts`).
-  if (info.hlsIsMaster && !info.isLive) {
-    return ensureVodRelay(config, videoId, outDir, info.hlsMasterManifestUrl)
   }
 
   await fs.promises.mkdir(outDir, { recursive: true })
@@ -722,9 +730,9 @@ export async function rebuildLiveRelay(
       : getVodRelay(videoId)
     if (current) return 'error' in current ? current : 'rebuilt'
 
-    const kind = getRelayHistory(config.dataDir, videoId)?.kind
+    const kind = getRelayKind(config.dataDir, videoId)
     const allowed =
-      kind === 'vod'
+      kind === 'vod' || kind === 'dash'
         ? config.vodDelivery === 'relay'
         : kind === 'live' && !segment && config.liveDelivery === 'proxy'
     // A held failure would spend the restart bound without running yt-dlp.

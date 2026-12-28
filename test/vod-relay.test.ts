@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, test, vi } from 'vitest'
 import type { AppConfig } from '../src/config'
+import { dashFile } from './helpers/dash-file'
 
 /** Parses a JSON log line into an object for field assertions. */
 function parseLogRecord(line: string): Record<string, unknown> {
@@ -605,4 +606,85 @@ test('stopVodRelay during prefetch waits for started work, starts nothing new an
 
   assert.deepEqual(started, [0, 1, 2, 3])
   assert.ok(!fs.existsSync(outDir))
+})
+
+test('a DASH relay cuts the overlapping audio fragments to each video fragment', async () => {
+  const files: Record<string, Buffer> = {
+    'https://g.example/video': dashFile(
+      [
+        { duration: 5, data: '[v0]' },
+        { duration: 5, data: '[v1]' },
+        { duration: 4, data: '[v2]' },
+      ],
+      'video'
+    ).bytes,
+    'https://g.example/audio': dashFile(
+      [
+        { duration: 8, data: '[a0]' },
+        { duration: 6.5, data: '[a1]' },
+      ],
+      'audio'
+    ).bytes,
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string, init: RequestInit) => {
+      const range = new Headers(init.headers).get('range') ?? ''
+      const [, first, end] = /^bytes=(\d+)-(\d+)$/.exec(range) ?? []
+      return Promise.resolve(
+        new Response(
+          new Uint8Array(files[url].subarray(Number(first), Number(end) + 1)),
+          { status: 206 }
+        )
+      )
+    })
+  )
+  const { ensureVodRelay, ensureVodSegment } = await import('../src/vod-relay')
+  const outDir = path.join(root, 'testVideo01')
+  await ensureVodRelay(
+    makeConfig({ vodPrefetchWindow: 0 }),
+    'testVideo01',
+    outDir,
+    {
+      videoUrl: 'https://g.example/video',
+      audioUrl: 'https://g.example/audio',
+    }
+  )
+
+  const bodies = []
+  for (const k of [0, 1, 2]) {
+    const file = await ensureVodSegment('testVideo01', k)
+    assert.ok(file)
+    bodies.push(fs.readFileSync(file, 'latin1').replaceAll(/[^[\]av0-9]/g, ''))
+  }
+
+  const { getRelayHistory, getRelayKind } = await import('../src/relay-history')
+  assert.equal(getRelayKind(root, 'testVideo01'), 'dash')
+  // Older versions read the entry as a `vod` relay instead of rejecting the file.
+  assert.equal(getRelayHistory(root, 'testVideo01')?.kind, 'vod')
+
+  // The fake ffmpeg concatenates its inputs: each is an init segment followed by fragments.
+  assert.deepEqual(
+    bodies.map((body) => body.match(/\[[av]\d\]/g)),
+    [
+      ['[v0]', '[a0]'],
+      ['[v1]', '[a0]', '[a1]'],
+      ['[v2]', '[a1]'],
+    ]
+  )
+  const cuts = spawnMock.mock.calls.map(([, args]) => {
+    const audio = args.indexOf('-i', args.indexOf('-i') + 1)
+    const before = args.slice(args.indexOf('-i') + 2, audio)
+    const after = args.slice(audio + 2)
+    return {
+      input: before.slice(before.indexOf('-ss')),
+      output: timestampOffsets(args).output,
+      rebased: after.includes('setts=pts=PTS-STARTPTS:dts=DTS-STARTPTS'),
+    }
+  })
+  assert.deepEqual(cuts, [
+    { input: ['-ss', '0.000', '-t', '5.000'], output: '1.000', rebased: true },
+    { input: ['-ss', '5.000', '-t', '5.000'], output: '6.000', rebased: true },
+    { input: ['-ss', '2.000'], output: '11.000', rebased: true },
+  ])
 })

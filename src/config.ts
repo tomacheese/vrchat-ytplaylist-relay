@@ -29,8 +29,8 @@ export interface AppConfig {
   /**
    * How VOD videos are delivered.
    * - "redirect": 302 to the YouTube watch URL.
-   * - "relay": 302 to the HLS manifest resolved by yt-dlp; VOD whose audio is a separate rendition is muxed
-   *   per segment with ffmpeg and served by this server.
+   * - "relay": 302 to the HLS manifest resolved by yt-dlp; VOD whose audio is a separate rendition, or
+   *   that has only DASH streams, is muxed per segment with ffmpeg and served by this server.
    * - "proxy": download and cache the video, then serve the file. The response blocks until the first
    *   download finishes, so it may exceed the client timeout.
    */

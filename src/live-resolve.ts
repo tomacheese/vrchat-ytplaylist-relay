@@ -1,3 +1,5 @@
+import type { DashSource } from './dash'
+import { toHttpsUrl } from './hls-filter'
 import { logger } from './logger'
 import { promoteResolve, withResolveSlot } from './resolve-queue'
 import type { RunYtdlpOptions } from './ytdlp'
@@ -19,11 +21,13 @@ export interface ResolvedVideoInfo {
   /**
    * True when `hlsMasterManifestUrl` is the master manifest itself (no single variant with audio
    * could be chosen). In relay mode, VOD then muxes the master's AVC1 variant and audio rendition
-   * into MPEG-TS per segment with ffmpeg (`vod-relay.ts`).
+   * into MPEG-TS per segment with ffmpeg (`vod-relay.ts`); see `muxSource` for DASH.
    */
   hlsIsMaster: boolean
   /** Length of the video as yt-dlp reports it; absent for live streams. */
   durationSeconds?: number
+  /** Set for a VOD that offers AVC1 and AAC as DASH files; used when it has no HLS. */
+  dash?: DashSource
 }
 
 /** Cache entry for `resolveVideoInfo`. */
@@ -157,11 +161,54 @@ function extractHlsMasterManifestUrl(
 }
 
 /**
+ * The highest AVC1 video-only DASH format and the best AAC one. Original-language audio comes
+ * before dubs, and dynamic-range-compressed variants are skipped.
+ */
+function extractDash(formats: unknown): DashSource | null {
+  if (!Array.isArray(formats)) return null
+  let video: { url: string; rank: number[] } | null = null
+  let audio: { url: string; rank: number[] } | null = null
+  const better = (rank: number[], than: number[]): boolean => {
+    const i = rank.findIndex((value, n) => value !== than[n])
+    return i !== -1 && rank[i] > than[i]
+  }
+  const number = (value: unknown): number =>
+    typeof value === 'number' ? value : 0
+
+  for (const format of formats) {
+    if (typeof format !== 'object' || format === null) continue
+    const f = format as Record<string, unknown>
+    if (f.protocol !== 'https' || typeof f.url !== 'string') continue
+    const url = toHttpsUrl(f.url, f.url)
+    if (url === null) continue
+    const vcodec = typeof f.vcodec === 'string' ? f.vcodec : 'none'
+    const acodec = typeof f.acodec === 'string' ? f.acodec : 'none'
+    if (
+      acodec === 'none' &&
+      f.container === 'mp4_dash' &&
+      vcodec.startsWith('avc1')
+    ) {
+      const rank = [number(f.height), number(f.tbr)]
+      if (!video || better(rank, video.rank)) video = { url, rank }
+    } else if (
+      vcodec === 'none' &&
+      f.container === 'm4a_dash' &&
+      acodec.startsWith('mp4a') &&
+      !(typeof f.format_id === 'string' && f.format_id.endsWith('-drc'))
+    ) {
+      const rank = [number(f.language_preference), number(f.abr)]
+      if (!audio || better(rank, audio.rank)) audio = { url, rank }
+    }
+  }
+  return video && audio ? { videoUrl: video.url, audioUrl: audio.url } : null
+}
+
+/**
  * Resolves videoId with yt-dlp (`-j`, `--no-playlist`) to get the live flag and the HLS master
  * manifest URL. Called wherever the live flag or the HLS manifest is needed.
  *
  * Repeated calls for one videoId within `cacheTtlMs` run yt-dlp once, except for a non-live video
- * without an HLS manifest, which is not cached. If yt-dlp fails, the error
+ * with neither an HLS manifest nor DASH streams, which is not cached. If yt-dlp fails, the error
  * propagates and nothing is cached, so a transient error doesn't keep returning 502 for long. The
  * exceptions fail again without running yt-dlp: a removed or private video for 10 minutes, and for 3
  * a bot check or a timeout that a viewer (not only a background caller) was waiting on.
@@ -217,6 +264,7 @@ export async function resolveVideoInfo(
     )) as YtdlpVideoJson
     const isLive = raw.is_live === true
     const hls = extractHlsMasterManifestUrl(videoId, raw.formats, isLive)
+    const dash = isLive ? null : extractDash(raw.formats)
     const info: ResolvedVideoInfo = {
       isLive,
       hlsMasterManifestUrl: hls.url,
@@ -224,16 +272,17 @@ export async function resolveVideoInfo(
       ...(typeof raw.duration === 'number' && {
         durationSeconds: raw.duration,
       }),
+      ...(dash && { dash }),
     }
     if (!isLive && hls.url === null) {
       logger.warn(
         'media.hls_manifest.missing',
         'yt-dlp succeeded but returned no HLS manifest',
-        { video_id: videoId }
+        { video_id: videoId, fallback: dash ? 'dash' : 'none' }
       )
     }
-    // A later run may get one: yt-dlp's cookie attempt succeeds without HLS formats.
-    if (isLive || info.hlsMasterManifestUrl !== null) {
+    // A later run may get one: yt-dlp can succeed without any format the relay can serve.
+    if (dash || isLive || info.hlsMasterManifestUrl !== null) {
       resolveCache.set(videoId, { info, fetchedAt: Date.now() })
     } else {
       resolveCache.delete(videoId)

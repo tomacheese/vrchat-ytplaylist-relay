@@ -3,12 +3,14 @@ import path from 'node:path'
 import { logger } from './logger'
 import { writeFileAtomic } from './manifest-store'
 
-/** `live`: ffmpeg relay, `vod`: segments muxed on demand. */
-export type RelayKind = 'live' | 'vod'
+/** `live`: ffmpeg relay; `vod` / `dash`: segments muxed on demand from HLS / DASH. */
+export type RelayKind = 'live' | 'vod' | 'dash'
 
 /** A relay that existed, kept across teardown and process restarts. */
 export interface RelayHistory {
-  kind: RelayKind
+  kind: Exclude<RelayKind, 'dash'>
+  /** A `vod` relay muxed from DASH. Not a kind of its own, so that older versions can read the file. */
+  dash?: true
   /** Times (ms) of the restarts and rebuilds counted against the live restart bound. */
   restarts: number[]
 }
@@ -91,6 +93,15 @@ export function getRelayHistory(
   return load(dataDir).get(videoId)
 }
 
+/** The kind of relay the video last had. */
+export function getRelayKind(
+  dataDir: string,
+  videoId: string
+): RelayKind | undefined {
+  const entry = getRelayHistory(dataDir, videoId)
+  return entry?.dash ? 'dash' : entry?.kind
+}
+
 /** Registers a relay of `kind` as the newest entry, keeping its restarts. */
 export function recordRelay(
   dataDir: string,
@@ -100,7 +111,10 @@ export function recordRelay(
   const map = load(dataDir)
   const restarts = map.get(videoId)?.restarts ?? []
   map.delete(videoId)
-  map.set(videoId, { kind, restarts })
+  map.set(
+    videoId,
+    kind === 'dash' ? { kind: 'vod', dash: true, restarts } : { kind, restarts }
+  )
   persist(dataDir)
 }
 

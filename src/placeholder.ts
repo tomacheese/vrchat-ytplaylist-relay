@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AppConfig } from './config'
+import { muxSource } from './dash'
 import { ensureLiveRelay } from './live-relay'
 import { hasFreshResolution, isResolutionHeld } from './live-resolve'
 import type { ResolvedVideoInfo } from './live-resolve'
@@ -592,15 +593,18 @@ function removeOldFailures(config: AppConfig, videoId: string): void {
   }
 }
 
-/** Playlist lines for a muxed VOD relay, or for a single variant that already has audio. */
+/**
+ * Playlist lines for a muxed VOD relay, or for a single variant that already has audio. Null if the
+ * resolution has neither.
+ */
 async function contentLines(
   config: AppConfig,
   videoId: string,
-  info: ResolvedVideoInfo,
-  url: string
-): Promise<string[]> {
+  info: ResolvedVideoInfo
+): Promise<string[] | null> {
+  const url = info.hlsMasterManifestUrl
   let segments: { duration: number; uri: string }[]
-  if (info.hlsIsMaster) {
+  if (muxSource(info) !== null) {
     const relay = await ensureLiveRelay(config, videoId)
     if ('error' in relay) throw new Error(relay.error)
     const durations = getVodRelayDurations(videoId)
@@ -609,6 +613,8 @@ async function contentLines(
       duration,
       uri: `/live/${encodeURIComponent(videoId)}/seg${String(i)}.ts`,
     }))
+  } else if (url === null) {
+    return null
   } else {
     const res = await fetch(url, {
       signal: AbortSignal.timeout(config.ytdlpTimeoutMs),
@@ -648,10 +654,9 @@ async function fill(
     }
     // A live stream goes to its own delivery on the next request, not to another placeholder.
     if (info.isLive) reject(session)
-    const url = info.isLive ? null : info.hlsMasterManifestUrl
     settle(
       session,
-      url === null ? null : await contentLines(config, videoId, info, url),
+      info.isLive ? null : await contentLines(config, videoId, info),
       info.durationSeconds
     )
   } catch (error) {

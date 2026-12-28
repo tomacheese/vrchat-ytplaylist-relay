@@ -694,6 +694,34 @@ test('a VOD relay is rebuilt after a restart only with VOD_DELIVERY=relay', asyn
   await stopVodRelay('rebuildVod1')
 })
 
+test('a new request muxes from the DASH source the video used before, even with HLS back', async () => {
+  const { ensureLiveRelay } = await import('../src/live-relay')
+  const { recordRelay, getRelayKind } = await import('../src/relay-history')
+  const requested = new Set<string>()
+  const fetchMock = vi.fn((url: string) => {
+    requested.add(url)
+    return Promise.resolve(new Response('', { status: 404 }))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  vi.mocked(resolveVideoInfo).mockResolvedValue({
+    ...VOD_INFO,
+    dash: {
+      videoUrl: 'https://g.example/video',
+      audioUrl: 'https://g.example/audio',
+    },
+  })
+  const config = makeConfig({ vodDelivery: 'relay' })
+  recordRelay(config.dataDir, 'dashBefore1', 'dash')
+
+  await ensureLiveRelay(config, 'dashBefore1')
+
+  assert.deepEqual(
+    requested,
+    new Set(['https://g.example/video', 'https://g.example/audio'])
+  )
+  assert.equal(getRelayKind(config.dataDir, 'dashBefore1'), 'dash')
+})
+
 test('requests for relays that are not allowed to be rebuilt answer 404 without resolving', async () => {
   const { recordRelay } = await import('../src/relay-history')
   const redirect = makeConfig({ liveDelivery: 'redirect' })
