@@ -744,6 +744,8 @@ describe('placeholder media', () => {
           ',scale=1920:1080,format=yuv420p,loop=loop=119:size=1:start=0,setpts=N/60/TB'
         )
       )
+      assert.equal(value(clip, '-threads'), '1')
+      assert.equal(value(clip, '-filter_complex_threads'), '1')
       assert.equal(value(clip, '-r'), '60')
       assert.equal(value(clip, '-frames:v'), '120')
     }

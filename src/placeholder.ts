@@ -186,6 +186,9 @@ function clipArgs(filter: string, thumbnail: boolean, out: string): string[] {
   // Filtered once and then repeated, so the cost does not grow with the frame count.
   const repeat = `loop=loop=${String(CLIP_FRAMES - 1)}:size=1:start=0,setpts=N/${String(FRAME_RATE)}/TB`
   return [
+    // One thread each for the filters and x264: more multiply the memory of an encode.
+    '-filter_complex_threads',
+    '1',
     ...(thumbnail ? ['-f', 'jpeg_pipe', '-i', 'thumb.jpg'] : []),
     '-filter_complex',
     `${filter},scale=1920:1080,format=yuv420p,${repeat}`,
@@ -195,6 +198,8 @@ function clipArgs(filter: string, thumbnail: boolean, out: string): string[] {
     String(CLIP_FRAMES),
     '-c:v',
     'libx264',
+    '-threads',
+    '1',
     '-preset',
     'ultrafast',
     '-tune',
