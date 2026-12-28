@@ -50,10 +50,11 @@ function redirectToSession(res: Response, sessionId: string): void {
 }
 
 /** Resolves a videoId using the yt-dlp options from `config` (thin wrapper over `resolveVideoInfo`). */
-function resolveVideoInfoFor(
+export function resolveVideoInfoFor(
   config: AppConfig,
   videoId: string,
-  wanted: () => boolean
+  wanted: () => boolean,
+  background = false
 ): Promise<ResolvedVideoInfo> {
   return resolveVideoInfo(videoId, {
     ytdlpPath: config.ytdlpPath,
@@ -64,7 +65,9 @@ function resolveVideoInfoFor(
     cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
     timeoutMs: config.ytdlpTimeoutMs,
     cacheTtlMs: config.manifestCacheTtlMs,
+    vodCacheTtlMs: config.vodResolveCacheTtlMs,
     maxConcurrent: config.ytdlpMaxResolves,
+    background,
     wanted,
   })
 }

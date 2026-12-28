@@ -6,7 +6,11 @@ import type { AppConfig } from './config'
 import { muxSource } from './dash'
 import { KeyedMutex } from './lock'
 import { logger } from './logger'
-import { isResolutionHeld, resolveVideoInfo } from './live-resolve'
+import {
+  dropResolution,
+  isResolutionHeld,
+  resolveVideoInfo,
+} from './live-resolve'
 import {
   consumeRestart,
   forgetRelay,
@@ -387,6 +391,7 @@ function resolveFor(
     cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
     timeoutMs: config.ytdlpTimeoutMs,
     cacheTtlMs: bypassCache ? 0 : config.manifestCacheTtlMs,
+    vodCacheTtlMs: bypassCache ? 0 : config.vodResolveCacheTtlMs,
     maxConcurrent: config.ytdlpMaxResolves,
   })
 }
@@ -627,6 +632,7 @@ async function startLiveRelay(
     const matches = required === 'live' ? info.isLive : source !== null
     if (!matches) {
       if (required === 'live') forgetRelay(config.dataDir, videoId)
+      else dropResolution(videoId)
       return { error: `video is no longer a ${required} relay source` }
     }
   }

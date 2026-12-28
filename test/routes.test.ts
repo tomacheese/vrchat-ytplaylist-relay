@@ -32,6 +32,7 @@ import {
   placeholderMediaDir,
 } from '../src/placeholder'
 import { primeManifestCacheForTests } from '../src/refresh'
+import { YtdlpError } from '../src/ytdlp'
 import { checkVod } from '../src/vod-check'
 
 /** Parses a JSON log line as an object so field assertions can use it. */
@@ -100,6 +101,7 @@ const config: AppConfig = {
   // Use a long TTL and seed the memory cache directly with primeManifestCacheForTests(), so a real yt-dlp
   // is never launched via GET /manifest.json during tests.
   manifestCacheTtlMs: 60_000,
+  vodResolveCacheTtlMs: 60_000,
   manifestRetryDelayMs: 30_000,
   vodDelivery: 'redirect',
   liveDelivery: 'redirect',
@@ -632,6 +634,87 @@ describe('GET /:playlistId/random', () => {
     const later = (seconds: number): void => {
       vi.setSystemTime(Date.now() + seconds * 1000)
     }
+
+    describe('next track drawn ahead', () => {
+      beforeEach(() => {
+        const now = Date.now()
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout'], now })
+        config.vodDelivery = 'relay'
+      })
+
+      afterEach(() => {
+        config.vodDelivery = 'redirect'
+        vi.mocked(isVideoUnplayable).mockReset()
+      })
+
+      const prefetch = (): Promise<unknown> =>
+        vi.advanceTimersByTimeAsync(30_000)
+
+      test('is resolved in the background and follows a natural end', async () => {
+        assert.equal(await from(0), '/pl1/0')
+        vi.spyOn(Math, 'random').mockReturnValue(0.99)
+        await prefetch()
+        await vi.waitFor(() => {
+          assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 1)
+        })
+        const [videoId, options] = vi.mocked(resolveVideoInfo).mock.calls[0]
+        assert.deepEqual(
+          [videoId, options.background, options.wanted?.()],
+          ['liveVideo01', true, true]
+        )
+        later(71)
+        assert.equal(await from(0), '/pl1/1')
+        assert.equal(options.wanted?.(), false)
+      })
+
+      test('is not used when the video turns out to be unplayable', async () => {
+        assert.equal(await from(0), '/pl1/0')
+        vi.spyOn(Math, 'random').mockReturnValue(0.99)
+        await prefetch()
+        vi.mocked(isVideoUnplayable).mockImplementation(
+          (videoId) => videoId === 'liveVideo01'
+        )
+        later(71)
+        assert.equal(await from(0), '/pl1/0')
+      })
+
+      const failPrefetch = async (stderr: string): Promise<void> => {
+        vi.mocked(resolveVideoInfo).mockRejectedValue(
+          new YtdlpError('yt-dlp failed', stderr)
+        )
+        await prefetch()
+        await vi.waitFor(() => {
+          assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 1)
+        })
+      }
+
+      test('is not used after its resolution found it removed', async () => {
+        assert.equal(await from(0), '/pl1/0')
+        vi.spyOn(Math, 'random').mockReturnValue(0.99)
+        await failPrefetch('ERROR: Video unavailable')
+        later(71)
+        assert.equal(await from(0), '/pl1/0')
+      })
+
+      test('is not resolved while bot detection pauses background work', async () => {
+        assert.equal(await from(0), '/pl1/0')
+        vi.spyOn(Math, 'random').mockReturnValue(0.99)
+        await failPrefetch('Sign in to confirm you’re not a bot')
+        later(71)
+        assert.equal(await from(0.99), '/pl1/1')
+        await prefetch()
+        assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 1)
+      })
+
+      test('is forgotten when a track is chosen by hand', async () => {
+        assert.equal(await from(0), '/pl1/0')
+        vi.spyOn(Math, 'random').mockReturnValue(0.99)
+        await prefetch()
+        await fetch(`${baseUrl}/pl1/1`, { redirect: 'manual' })
+        later(71)
+        assert.equal(await from(0), '/pl1/0')
+      })
+    })
 
     test('gives every request the same track until it has ended', async () => {
       assert.equal(await from(0), '/pl1/0')

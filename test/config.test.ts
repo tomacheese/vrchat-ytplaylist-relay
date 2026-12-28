@@ -374,6 +374,7 @@ test('loadConfig validates numeric overrides and Playlist maxSlots', () => {
     port: 0,
     trustProxy: 0,
     manifestCacheTtlMs: 0,
+    vodResolveCacheTtlMs: 0,
     manifestRetryDelayMs: 0,
     mediaCacheMaxBytes: 0,
   })

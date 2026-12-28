@@ -5,7 +5,11 @@ import path from 'node:path'
 import type { AppConfig } from './config'
 import { muxSource } from './dash'
 import { ensureLiveRelay } from './live-relay'
-import { hasFreshResolution, isResolutionHeld } from './live-resolve'
+import {
+  dropResolution,
+  hasFreshResolution,
+  isResolutionHeld,
+} from './live-resolve'
 import type { ResolvedVideoInfo } from './live-resolve'
 import { ResolveAbandonedError } from './resolve-queue'
 import { logger } from './logger'
@@ -587,7 +591,11 @@ export function recentlyFailed(config: AppConfig, videoId: string): boolean {
     failed !== null &&
     !isRejected(videoId) &&
     (failed.notice === 'failure' ||
-      !hasFreshResolution(videoId, config.manifestCacheTtlMs))
+      !hasFreshResolution(
+        videoId,
+        config.manifestCacheTtlMs,
+        config.vodResolveCacheTtlMs
+      ))
   )
 }
 
@@ -630,7 +638,10 @@ async function contentLines(
     const res = await fetch(url, {
       signal: AbortSignal.timeout(config.ytdlpTimeoutMs),
     })
-    if (!res.ok) throw new Error(`HTTP ${String(res.status)} fetching playlist`)
+    if (!res.ok) {
+      if (res.status >= 400 && res.status < 500) dropResolution(videoId)
+      throw new Error(`HTTP ${String(res.status)} fetching playlist`)
+    }
     const playlist = parseMediaPlaylist(await res.text(), url)
     // fMP4 after a TS placeholder is unverified.
     if (playlist.init !== null) throw new Error('EXT-X-MAP is not supported')
@@ -1006,7 +1017,14 @@ export async function choosePlaceholder(
 ): Promise<string | null> {
   // Attached before any early return: a joining request never awaits its resolution otherwise.
   resolution.catch(() => undefined)
-  if (!mediaReady || hasFreshResolution(videoId, config.manifestCacheTtlMs)) {
+  if (
+    !mediaReady ||
+    hasFreshResolution(
+      videoId,
+      config.manifestCacheTtlMs,
+      config.vodResolveCacheTtlMs
+    )
+  ) {
     return null
   }
   const pending = joinPending(videoId, ip)

@@ -7,6 +7,8 @@ import { afterEach, beforeEach, test, vi } from 'vitest'
 import type { AppConfig } from '../src/config'
 import { dashFile } from './helpers/dash-file'
 
+vi.mock('../src/live-resolve', () => ({ dropResolution: vi.fn() }))
+
 /** Parses a JSON log line into an object for field assertions. */
 function parseLogRecord(line: string): Record<string, unknown> {
   const parsed: unknown = JSON.parse(line)
@@ -461,6 +463,8 @@ test('ensureVodSegment drops the relay when a source segment fetch returns 403 s
 
   await assert.rejects(ensureVodSegment('testVideo01', 0))
   await stopVodRelay('testVideo01')
+  const { dropResolution } = await import('../src/live-resolve')
+  assert.deepEqual(vi.mocked(dropResolution).mock.calls, [['testVideo01']])
   assert.equal(getVodRelay('testVideo01'), null)
   assert.ok(!fs.existsSync(outDir))
 })
