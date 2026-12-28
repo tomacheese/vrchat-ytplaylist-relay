@@ -112,7 +112,10 @@ export function normalizeError(value: unknown): ErrorRecord {
 
 /** Recursively masks and normalizes any log field into a JSON-serializable value. */
 function sanitizeValue(value: unknown, key = ''): unknown {
-  if (sensitiveKeyPattern.test(key)) return '[REDACTED]'
+  // Numbers are measurements such as `stage_ms.auth`, not credentials.
+  if (typeof value !== 'number' && sensitiveKeyPattern.test(key)) {
+    return '[REDACTED]'
+  }
   if (typeof value === 'string') {
     const limit = ['message', 'stack', 'stderr'].includes(key)
       ? maxDiagnosticLength

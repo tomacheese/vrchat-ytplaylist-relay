@@ -163,3 +163,21 @@ test('serialization failures produce a minimal fallback event', () => {
   assert.equal(record.event, 'logger.serialization.failed')
   assert.equal(record.message, 'Failed to serialize log event')
 })
+
+test('logger keeps numbers under sensitive key names and masks strings', () => {
+  const output = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+
+  logger.info('test.timing', 'timing', {
+    stage_ms: { auth: 12, signature: 3456 },
+    signature: 'deadbeef',
+    auth: { token: 'private' },
+  })
+
+  const record = JSON.parse(output.mock.calls[0][0] as string) as Record<
+    string,
+    unknown
+  >
+  assert.deepEqual(record.stage_ms, { auth: 12, signature: 3456 })
+  assert.equal(record.signature, '[REDACTED]')
+  assert.equal(record.auth, '[REDACTED]')
+})
