@@ -139,7 +139,7 @@ function sanitizeValue(value: unknown, key = ''): unknown {
       ])
     )
   }
-  if (typeof value === 'bigint') return value.toString()
+  if (typeof value === 'bigint') return String(value)
   if (typeof value === 'number' && !Number.isFinite(value)) return String(value)
   return value
 }
