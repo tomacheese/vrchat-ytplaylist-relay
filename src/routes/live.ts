@@ -179,6 +179,7 @@ export function liveRouter(config: AppConfig): Router {
   const router = Router()
 
   router.get('/:playlistId/:position/live/:file', (req, res, next) => {
+    Object.assign(res.locals, req.params)
     const { playlistId, position: positionParam, file } = req.params
     if (!isPlaylistAllowed(config, playlistId)) {
       res.status(404).json({ error: 'unknown playlistId' })
@@ -230,6 +231,7 @@ export function liveRouter(config: AppConfig): Router {
    * `isPlaylistAllowed` and only validates the format with `VIDEO_ID_PATTERN`.
    */
   router.get('/live/:videoId/:file', (req, res, next) => {
+    Object.assign(res.locals, req.params)
     const { videoId, file } = req.params
     if (!VIDEO_ID_PATTERN.test(videoId)) {
       res.status(404).json({ error: 'invalid videoId' })

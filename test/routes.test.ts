@@ -450,6 +450,30 @@ test('successful segment requests are logged with a viewer tag instead of the ad
   }
 })
 
+test('a segment that cannot be sent is still logged with its video and segment', async () => {
+  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  try {
+    for (const route of [
+      '/pl1/1/live/live9.ts',
+      '/live/liveVideo01/live9.ts',
+    ]) {
+      output.mockClear()
+      const res = await fetch(`${baseUrl}${route}`)
+      assert.equal(res.status, 404)
+      await res.text()
+      await vi.waitFor(() => {
+        const record = output.mock.calls
+          .map(([line]) => parseLogRecord(line as string))
+          .find((entry) => entry.event === 'http.request.completed')
+        assert.equal(record?.video_id, 'liveVideo01')
+        assert.equal(record.segment, 'live9.ts')
+      })
+    }
+  } finally {
+    output.mockRestore()
+  }
+})
+
 test('a failed relay request logs which video it was for', async () => {
   const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   try {

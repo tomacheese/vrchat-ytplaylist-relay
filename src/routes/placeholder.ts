@@ -31,6 +31,7 @@ export function placeholderRouter(config: AppConfig): Router {
   })
 
   router.get('/placeholder/:sessionId/:file', (req, res, next) => {
+    Object.assign(res.locals, req.params)
     const match = SEGMENT_PATTERN.exec(req.params.file)
     if (!match) {
       res.status(404).json({ error: 'invalid file' })

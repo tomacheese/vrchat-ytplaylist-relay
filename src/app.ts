@@ -39,12 +39,15 @@ function routeTemplate(req: Request): string {
 }
 
 function relayTarget(req: Request, res: Response): Record<string, string> {
-  // Not set for a request that matched no route.
-  const params = req.params as Record<string, string> | undefined
-  // A route addressed by position puts the video it resolved in `res.locals`.
-  const videoId = params?.videoId ?? String(res.locals.videoId ?? '')
-  const sessionId = params?.sessionId ?? ''
-  const file = params?.file ?? ''
+  // Express restores `req.params` when an error leaves the router, so relay routes copy them to `res.locals`.
+  const {
+    videoId = '',
+    sessionId = '',
+    file = '',
+  } = {
+    ...(req.params as Record<string, string> | undefined),
+    ...(res.locals as Record<string, string>),
+  }
   return {
     ...(VIDEO_ID_PATTERN.test(videoId) && { video_id: videoId }),
     ...(SESSION_ID_PATTERN.test(sessionId) && { session_id: sessionId }),
