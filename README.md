@@ -66,7 +66,7 @@ cp config/playlists.json.example config/playlists.json
 | `GET`  | `/health`                           | Returns the last refresh state of each configured Playlist. HTTP `200` even when the status is degraded |
 | `GET`  | `/:playlistId/manifest.json`        | Returns the Playlist manifest                                                                           |
 | `GET`  | `/:playlistId/:position`            | Serves the video for the manifest position using the configured delivery mode. `.mp4` is optional       |
-| `GET`  | `/:playlistId/random`               | Redirects (`302`) to the video of a random track in the current manifest                                |
+| `GET`  | `/:playlistId/random`               | Redirects (`302`) to the video of a random track in the current manifest, shared between viewers        |
 | `GET`  | `/video/:videoId`                   | Takes a YouTube video ID directly, without a Playlist. The trailing `.mp4` is optional                  |
 | `GET`  | `/placeholder/:sessionId/live.m3u8` | Returns the playlist of a placeholder session (`PLACEHOLDER_PLAYLIST`)                                  |
 | `GET`  | `/placeholder/:sessionId/:file`     | Returns a placeholder segment of a session                                                              |
@@ -77,18 +77,20 @@ cp config/playlists.json.example config/playlists.json
 
 `/video/:videoId` and `/live/:videoId/:file` do not go through the Playlist allowlist. The allowlist restricts the manifest and position routes that go through a Playlist, but not the routes that take a video ID directly.
 
-The manifest format is as follows. `tracks` is the current order on YouTube, but each `position` is an immutable number assigned to a video ID. `generation` increases when the Playlist's order, video IDs, or titles change.
+The manifest format is as follows. `tracks` is the current order on YouTube, but each `position` is an immutable number assigned to a video ID. `generation` increases when the Playlist's order, video IDs, or titles change. `duration` is in seconds and is absent when the Playlist listing does not give it.
 
 ```json
 {
   "playlistId": "PLxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
   "generation": 1,
   "updatedAt": 1710000000000,
-  "tracks": [{ "position": 0, "title": "Video title" }]
+  "tracks": [{ "position": 0, "title": "Video title", "duration": 212 }]
 }
 ```
 
 Playlist data is fetched with yt-dlp on request and is fresh for `MANIFEST_CACHE_TTL_MS`. After that, the manifest and random endpoints still answer at once with the previous data and refresh it in the background, so changes show from a later request. Only a Playlist that has never been fetched makes the request wait. `data/` stores each Playlist's position mapping, generation, refresh state, and so on (`slots.json`), the last fetched manifest including order and titles (`manifest.json`), plus video data for the selected delivery mode. Keep `DATA_DIR` on a persistent volume so that both survive a container recreation.
+
+Viewers who share a synced video URL each request `/random` themselves, so all requests for a Playlist get the same track until its length has passed since it was picked (10 minutes when the length is unknown, as for a live stream). `/random` therefore cannot skip: choose another track instead, which also drops the pick (a request for the previously picked track within 30 seconds of the new pick does not). It is replaced early only when the video was found removed or private, or the track left the Playlist. Other failures (a bot check, a timeout, a failed placeholder session) keep it, because other viewers may still be playing it through the fallback. The pick is kept in memory, so a restart forgets it, and separate instances of a world share it. A viewer who seeks to the end or pauses can see the pick end before or after their playback does.
 
 If the first fetch fails and no manifest exists yet, `503` is returned. If a previously fetched manifest exists, it is still returned while refresh is failing. The random endpoint follows the same rules, and returns `404` when the Playlist has no tracks. If a position has not been assigned yet, the video endpoint refreshes the manifest and tries to resolve it.
 
@@ -113,14 +115,14 @@ pnpm refresh PLxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 
 Delivery is configured by mechanism per video kind, plus one failure policy.
 
-| Variable               | Values                       | Default    | Meaning                                                                              |
-| ---------------------- | ---------------------------- | ---------- | ------------------------------------------------------------------------------------ |
-| `VOD_DELIVERY`         | `redirect`, `relay`, `proxy` | `redirect` | Mechanism for VOD                                                                    |
-| `LIVE_DELIVERY`        | `redirect`, `relay`, `proxy` | `redirect` | Mechanism for live streams                                                           |
-| `DELIVERY_FALLBACK`    | `none`, `youtube`            | `none`     | What to do when the chosen delivery fails: respond `502`, or `302` to YouTube        |
-| `VOD_BACKGROUND_CACHE` | `true`, `false`              | `false`    | With `VOD_DELIVERY=relay` only: serve a cached file, else download in the background |
-| `PLACEHOLDER_PLAYLIST` | `true`, `false` | `false` | With `VOD_DELIVERY=relay` only: do not make the player wait for a slow resolution |
-| `PLACEHOLDER_FAILURE_DISCONNECT` | `true`, `false` | `false` | With `DELIVERY_FALLBACK=youtube` only: a failed placeholder session ends with a notice and `410` instead of `ENDLIST` |
+| Variable                         | Values                       | Default    | Meaning                                                                                                               |
+| -------------------------------- | ---------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------- |
+| `VOD_DELIVERY`                   | `redirect`, `relay`, `proxy` | `redirect` | Mechanism for VOD                                                                                                     |
+| `LIVE_DELIVERY`                  | `redirect`, `relay`, `proxy` | `redirect` | Mechanism for live streams                                                                                            |
+| `DELIVERY_FALLBACK`              | `none`, `youtube`            | `none`     | What to do when the chosen delivery fails: respond `502`, or `302` to YouTube                                         |
+| `VOD_BACKGROUND_CACHE`           | `true`, `false`              | `false`    | With `VOD_DELIVERY=relay` only: serve a cached file, else download in the background                                  |
+| `PLACEHOLDER_PLAYLIST`           | `true`, `false`              | `false`    | With `VOD_DELIVERY=relay` only: do not make the player wait for a slow resolution                                     |
+| `PLACEHOLDER_FAILURE_DISCONNECT` | `true`, `false`              | `false`    | With `DELIVERY_FALLBACK=youtube` only: a failed placeholder session ends with a notice and `410` instead of `ENDLIST` |
 
 Any combination is accepted.
 
@@ -173,8 +175,8 @@ VRChat gives up resolving a video URL after about 20 seconds. With `PLACEHOLDER_
 - A session that has not resolved within 120 seconds (time spent waiting for a resolution slot included), or whose resolution fails, ends with the placeholder only. `DELIVERY_FALLBACK` cannot apply to that request. The next request for that video gets a new session at once, without waiting for yt-dlp (unless the resolution is held back, see the delivery notes above); with `DELIVERY_FALLBACK=youtube` it gets the `302` to YouTube at once instead, until the failed session expires.
 - With `PLACEHOLDER_FAILURE_DISCONNECT=true` and `DELIVERY_FALLBACK=youtube`, a failed session (resolution or media preparation error, no HLS manifest, or the 120-second limit) is not closed with `EXT-X-ENDLIST`, which a player would take as the end of the video. It shows a failure notice, and 18 seconds after the failure the session playlist answers `410`, so the player raises an error, retries, and gets the `302` to YouTube. The player may show its error screen before it recovers. Until the failed session expires, other requests for that video also go to YouTube, even if preparation was the only step that failed. A completed `VOD_BACKGROUND_CACHE` file is still served first. If yt-dlp reports a live stream only after the session failed, the next request takes the live delivery instead.
 - A client that joined a session keeps being sent to it until 5 seconds after it settles, because players re-request the original media URL while reloading a live playlist. A session that ends with a notice keeps the client until it has answered the disconnect (at most 60 seconds). Clients are told apart by IP address, so set `TRUST_PROXY` correctly behind a reverse proxy.
-- At most 20 sessions are kept; at the limit the oldest failed one is dropped (one with a failure notice only 60 seconds after it failed), and if there is none the request takes the normal path. A finished session is removed after being idle for `LIVE_RELAY_IDLE_TTL_MS` (at least 60 seconds).
-- Clients that request after a session has settled get the real playlist without the placeholder, so their timeline is shifted by the placeholder length relative to the others.
+- At most 20 sessions are kept; at the limit the oldest failed one is dropped (one with a failure notice only 60 seconds after it failed), and then a resolved one that was not fetched for 60 seconds (one still playing last), and if there is none the request takes the normal path. A finished session is removed after being idle for `LIVE_RELAY_IDLE_TTL_MS` (at least 60 seconds), but a resolved one not before its content's duration has passed, unless the cap needs its place.
+- Any client that requests a video whose session resolved is sent to that session, so that all viewers have the same timeline, placeholder included (the seek limitation above applies to it). This lasts until the content's duration has passed since it resolved, and not for a session that was opened while the video was already playing without the placeholder, or whose relay could not be rebuilt. A client arriving otherwise, or after a restart, gets the playlist without the placeholder, shifted by the placeholder length.
 
 ## Reverse proxy
 

@@ -1,10 +1,66 @@
 import { Router } from 'express'
 import { PLAYLIST_ID_PATTERN, isPlaylistAllowed } from '../config'
 import type { AppConfig } from '../config'
+import { isVideoUnplayable } from '../live-resolve'
 import { resolveAndServe } from '../media-delivery'
 import { getManifestForClient, resolveVideoIdForPosition } from '../refresh'
+import type { ManifestTrack } from '../types'
 
 const POSITION_PATTERN = /^(\d+)(?:\.mp4)?$/
+/** How long a track of unknown length, such as a live stream, stays the pick. */
+const UNKNOWN_DURATION_HOLD_MS = 10 * 60_000
+/** How long after a new pick a request for the previous one still counts as left over from it. */
+const LEFTOVER_REQUEST_MS = 30_000
+
+interface Pick {
+  position: number
+  pickedAt: number
+  until: number
+  previous?: number
+}
+
+async function isUnplayable(
+  config: AppConfig,
+  playlistId: string,
+  position: number
+): Promise<boolean> {
+  const resolved = await resolveVideoIdForPosition(config, playlistId, position)
+  return 'videoId' in resolved && isVideoUnplayable(resolved.videoId)
+}
+
+/**
+ * The track all viewers of the Playlist get until it has run its length, so that a retry, a reload or
+ * a late joiner does not split them. Only a track nobody can play is replaced early: after any other
+ * failure some viewers may still be playing it through the fallback.
+ */
+async function pickTrack(
+  config: AppConfig,
+  picks: Map<string, Pick>,
+  playlistId: string,
+  tracks: ManifestTrack[]
+): Promise<number> {
+  const seen = picks.get(playlistId)
+  const gone = seen && (await isUnplayable(config, playlistId, seen.position))
+  // Another request may have replaced it while this one waited.
+  const pick = picks.get(playlistId)
+  if (
+    pick &&
+    !(gone && pick === seen) &&
+    Date.now() < pick.until &&
+    tracks.some((track) => track.position === pick.position)
+  ) {
+    return pick.position
+  }
+  const { position, duration } =
+    tracks[Math.floor(Math.random() * tracks.length)]
+  picks.set(playlistId, {
+    position,
+    previous: pick?.position,
+    pickedAt: Date.now(),
+    until: Date.now() + (duration ? duration * 1000 : UNKNOWN_DURATION_HOLD_MS),
+  })
+  return position
+}
 
 /**
  * GET /{playlistId}/{position}
@@ -20,6 +76,8 @@ const POSITION_PATTERN = /^(\d+)(?:\.mp4)?$/
  */
 export function mediaRouter(config: AppConfig): Router {
   const router = Router()
+  // Viewers of a synced URL each request /random themselves.
+  const picks = new Map<string, Pick>()
 
   // Must precede "/:playlistId/:positionFile", which would reject "random" as an invalid position.
   router.get('/:playlistId/random', (req, res, next) => {
@@ -30,7 +88,7 @@ export function mediaRouter(config: AppConfig): Router {
     }
 
     getManifestForClient(config, playlistId)
-      .then(({ manifest, error = 'manifest not available yet' }) => {
+      .then(async ({ manifest, error = 'manifest not available yet' }) => {
         if (!manifest) {
           res.status(503).json({ error })
           return
@@ -40,7 +98,7 @@ export function mediaRouter(config: AppConfig): Router {
           res.status(404).json({ error: 'playlist has no tracks' })
           return
         }
-        const { position } = tracks[Math.floor(Math.random() * tracks.length)]
+        const position = await pickTrack(config, picks, playlistId, tracks)
         res.redirect(302, `/${encodeURIComponent(playlistId)}/${position}`)
       })
       .catch(next)
@@ -72,6 +130,16 @@ export function mediaRouter(config: AppConfig): Router {
           return
         }
         const { videoId } = resolved
+        // A track chosen by hand is what the viewers watch now.
+        const pick = picks.get(playlistId)
+        if (
+          pick &&
+          position !== pick.position &&
+          (position !== pick.previous ||
+            Date.now() - pick.pickedAt >= LEFTOVER_REQUEST_MS)
+        ) {
+          picks.delete(playlistId)
+        }
 
         resolveAndServe(
           config,

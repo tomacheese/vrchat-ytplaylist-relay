@@ -4,7 +4,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, test, vi } from 'vitest'
-import { clearResolveCache, resolveVideoInfo } from '../src/live-resolve'
+import {
+  clearResolveCache,
+  isVideoUnplayable,
+  resolveVideoInfo,
+} from '../src/live-resolve'
 
 let tmpDir: string | undefined
 
@@ -582,4 +586,23 @@ test('resolveVideoInfo drops the older entry when a cache-bypassing run finds no
   })
 
   assert.equal(info.isLive, false)
+})
+
+test.each([
+  ['ERROR: [youtube] v1: Private video', true],
+  ['ERROR: [youtube] v1: Sign in to confirm you’re not a bot', false],
+])('isVideoUnplayable after "%s" is %s', async (failMessage, unplayable) => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-unplayable-'))
+  const { scriptPath } = makeFakeYtdlp(tmpDir, { failMessage })
+
+  await assert.rejects(
+    resolveVideoInfo('v1', {
+      ytdlpPath: scriptPath,
+      timeoutMs: 5000,
+      cacheTtlMs: 60_000,
+      maxConcurrent: 3,
+    })
+  )
+
+  assert.equal(isVideoUnplayable('v1'), unplayable)
 })

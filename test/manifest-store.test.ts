@@ -21,8 +21,8 @@ test('buildManifest assigns increasing slots to new videoIds and builds a manife
   assert.deepEqual(state.videoIdToSlot, { a: 0, b: 1 })
 
   assert.deepEqual(manifest.tracks, [
-    { position: 0, title: 'Song A' },
-    { position: 1, title: 'Song B' },
+    { position: 0, title: 'Song A', duration: 120 },
+    { position: 1, title: 'Song B', duration: 120 },
   ])
 })
 
@@ -50,8 +50,8 @@ test('buildManifest keeps existing videoId->slot mapping stable across refreshes
   assert.equal(second.state.nextSlot, 3)
 
   assert.deepEqual(second.manifest.tracks, [
-    { position: 1, title: 'Song B' },
-    { position: 2, title: 'Song C' },
+    { position: 1, title: 'Song B', duration: 120 },
+    { position: 2, title: 'Song C', duration: 120 },
   ])
 })
 

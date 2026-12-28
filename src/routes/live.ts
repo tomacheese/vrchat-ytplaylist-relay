@@ -12,6 +12,7 @@ import {
   rebuildLiveRelay,
   touchLiveRelay,
 } from '../live-relay'
+import { stopSharing } from '../placeholder'
 import { logger } from '../logger'
 import { contentShiftSeconds } from '../placeholder'
 import { ensureVodSegment } from '../vod-relay'
@@ -36,12 +37,16 @@ async function rebuildRelay(
   try {
     const result = await rebuildLiveRelay(config, videoId, segment)
     // Not logged: any unauthenticated request can be refused.
-    if (result === 'refused') return
+    if (result === 'refused') {
+      stopSharing(videoId)
+      return
+    }
     if (result !== 'rebuilt') throw new Error(result.error)
     logger.info('relay.rebuilt', 'Relay rebuilt for a player still using it', {
       video_id: videoId,
     })
   } catch (error) {
+    stopSharing(videoId)
     logger.warn('relay.rebuild.failed', 'Failed to rebuild relay', {
       video_id: videoId,
       error,

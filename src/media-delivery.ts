@@ -13,6 +13,7 @@ import { logger } from './logger'
 import {
   capturedSession,
   choosePlaceholder,
+  markDirectPlay,
   isSessionAwaited,
   recentlyFailed,
 } from './placeholder'
@@ -258,6 +259,10 @@ export function resolveAndServe(
       let videoDurationSeconds: number | undefined
       let sessionId: string | undefined
       res.once('finish', () => {
+        // A session redirect has the placeholder prefix; any other success plays without it.
+        if (sessionId === undefined && res.statusCode < 400) {
+          markDirectPlay(videoId, videoDurationSeconds)
+        }
         const fields = {
           video_id: videoId,
           mode,

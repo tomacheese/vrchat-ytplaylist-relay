@@ -11,6 +11,8 @@ import { ResolveAbandonedError } from '../src/resolve-queue'
 import { triggerBackgroundDownload } from '../src/media-cache'
 import {
   capturedSession,
+  markDirectPlay,
+  stopSharing,
   choosePlaceholder,
   isSessionAwaited,
   generatePlaceholderMedia,
@@ -258,13 +260,14 @@ describe('which requests get a session', () => {
     await vi.advanceTimersByTimeAsync(10)
   })
 
-  test('keeps a joined client for 5 s after settling and others not at all', async () => {
+  test('keeps a resolved session for every client until its content has ended', async () => {
     const resolution = deferred()
     const id = await create('abcdefghijk', 'a', resolution.promise)
     assert.equal(capturedSession(config, 'abcdefghijk', 'b'), null)
     resolution.resolve(muxed)
-    await vi.advanceTimersByTimeAsync(4999)
+    await vi.advanceTimersByTimeAsync(9499)
     assert.equal(capturedSession(config, 'abcdefghijk', 'a'), id)
+    assert.equal(capturedSession(config, 'abcdefghijk', 'late'), id)
     await vi.advanceTimersByTimeAsync(1)
     assert.equal(capturedSession(config, 'abcdefghijk', 'a'), null)
   })
@@ -283,6 +286,36 @@ describe('which requests get a session', () => {
     assert.equal(sessionPlaylist(config, failed, 'a'), null)
     assert.equal(recentlyFailed(config, 'abcdefghijk'), false)
     assert.equal(capturedSession(config, 'abcdefghijk', 'a'), retry)
+  })
+
+  test('does not let the idle sweep remove a session that is still playing', async () => {
+    vi.mocked(getVodRelayDurations).mockReturnValue(
+      Array.from({ length: 240 }, () => 5)
+    )
+    const resolution = deferred()
+    const id = await create('abcdefghijk', 'a', resolution.promise)
+    resolution.resolve(muxed)
+    await vi.advanceTimersByTimeAsync(1_000_000)
+    assert.equal(capturedSession(config, 'abcdefghijk', 'late'), id)
+    await vi.advanceTimersByTimeAsync(200_000)
+    assert.equal(capturedSession(config, 'abcdefghijk', 'later'), null)
+  })
+
+  test('shares no session that stopped working or started after a direct play', async () => {
+    const resolution = deferred()
+    await create('abcdefghijk', 'a', resolution.promise)
+    resolution.resolve(muxed)
+    await vi.advanceTimersByTimeAsync(5000)
+    stopSharing('abcdefghijk')
+    assert.equal(capturedSession(config, 'abcdefghijk', 'a'), null)
+
+    markDirectPlay('lmnopqrstuv', 100)
+    const later = deferred()
+    const own = await create('lmnopqrstuv', 'a', later.promise)
+    later.resolve(muxed)
+    await vi.advanceTimersByTimeAsync(0)
+    assert.equal(capturedSession(config, 'lmnopqrstuv', 'b'), null)
+    assert.equal(capturedSession(config, 'lmnopqrstuv', 'a'), own)
   })
 
   test('removes a settled session after 60 s idle', async () => {

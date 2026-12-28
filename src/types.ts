@@ -53,6 +53,8 @@ export interface SlotAllocationState {
 export interface ManifestTrack {
   position: number
   title: string
+  /** Seconds; absent when the Playlist listing does not give it (live streams). */
+  duration?: number
 }
 
 export interface Manifest {

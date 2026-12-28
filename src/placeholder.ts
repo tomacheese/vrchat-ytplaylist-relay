@@ -34,10 +34,15 @@ const AHEAD_SEGMENTS = 3
 const SEGMENT_COUNT = 60
 /** A session still pending after this long is failed, so the placeholder never streams indefinitely. */
 const PENDING_LIMIT_MS = 120_000
-/** How long after settling a joined client is still sent to the session (players re-request every 2 s). */
+/**
+ * How long after settling a joined client is still sent to a session whose content is not shared
+ * (players re-request every 2 s).
+ */
 const CAPTURE_MS = 5000
 /** Floor for the idle retention, so a tiny TTL cannot remove a session before its player fetched it. */
 const MIN_RETENTION_MS = 60_000
+/** IP addresses remembered per session; requests can come from any number of them. */
+const MAX_MEMBERS = 100
 // ponytail: fixed cap; make it a setting if a busy server needs more.
 const MAX_SESSIONS = 20
 /** Cannot change once published, so it is fixed (observed YouTube segments: 4-7.7 s). */
@@ -86,6 +91,8 @@ interface Session {
   lastAccessedAt: number
   /** Client IPs that were redirected to this session. */
   members: Set<string>
+  /** Whether every client gets this session while the content plays. */
+  shared: boolean
   /** True until the video check has confirmed a VOD; the session is provisional meanwhile. */
   checking: boolean
   /** True when the video turned out not to belong on the placeholder, so later requests skip it. */
@@ -107,6 +114,8 @@ interface Session {
   outcome: { at: number; lines: string[] | null } | null
 }
 
+/** Videos being played without the placeholder, until when. */
+const directPlayUntil = new Map<string, number>()
 const sessions = new Map<string, Session>()
 
 /** True once the placeholder segments exist. */
@@ -334,6 +343,15 @@ function contentSeconds(lines: string[]): number {
   return Math.round(total * 1000) / 1000
 }
 
+/** Whether viewers who started with the session can still be watching its content. */
+function isPlaying({ outcome, shared }: Session): boolean {
+  return Boolean(
+    shared &&
+    outcome?.lines &&
+    Date.now() < outcome.at + contentSeconds(outcome.lines) * 1000
+  )
+}
+
 /** Settles a pending session once; later results are ignored. */
 function settle(
   session: Session,
@@ -399,7 +417,7 @@ function removeSession(config: AppConfig, id: string): void {
  * Makes room at the session cap. A session with a live notice may still be redirecting a viewer, so it
  * stays; one with a failure notice stays while its clients are captured.
  */
-function removeOldestFailure(config: AppConfig): boolean {
+function makeRoom(config: AppConfig): boolean {
   for (const [id, { outcome, notice }] of sessions) {
     if (
       outcome?.lines === null &&
@@ -409,6 +427,26 @@ function removeOldestFailure(config: AppConfig): boolean {
       removeSession(config, id)
       return true
     }
+  }
+  // Then a resolved one nobody has fetched lately. One still playing goes last, the one with the
+  // fewest viewers first, so that requests for many videos drop their own sessions.
+  const idle: Session[] = []
+  for (const session of sessions.values()) {
+    if (!session.outcome?.lines) continue
+    if (Date.now() - session.lastAccessedAt >= MIN_RETENTION_MS) {
+      idle.push(session)
+    }
+  }
+  const victim = idle
+    .toSorted(
+      (a, b) =>
+        Number(isPlaying(a)) - Number(isPlaying(b)) ||
+        a.members.size - b.members.size
+    )
+    .at(0)
+  if (victim) {
+    removeSession(config, victim.id)
+    return true
   }
   return false
 }
@@ -429,18 +467,41 @@ function sweep(config: AppConfig): void {
   const retention = Math.max(config.liveRelayIdleTtlMs, MIN_RETENTION_MS)
   for (const [id, session] of sessions) {
     expirePending(session)
-    if (session.outcome === null) continue
+    // Players stop fetching a finished playlist, so idleness alone does not end a playing session.
+    if (session.outcome === null || isPlaying(session)) continue
     const lastUsed = Math.max(session.lastAccessedAt, session.outcome.at)
     if (Date.now() - lastUsed >= retention) removeSession(config, id)
   }
 }
 
 function join(session: Session, ip: string): void {
-  session.members.add(ip)
+  if (session.members.size < MAX_MEMBERS) session.members.add(ip)
   session.lastAccessedAt = Date.now()
 }
 
-/** The session this client must keep being sent to, if any. */
+/** Records a delivery of the video without the placeholder. */
+export function markDirectPlay(
+  videoId: string,
+  durationSeconds: number | undefined
+): void {
+  if (durationSeconds === undefined) return
+  for (const [id, until] of directPlayUntil) {
+    if (Date.now() >= until) directPlayUntil.delete(id)
+  }
+  directPlayUntil.set(videoId, Date.now() + durationSeconds * 1000)
+}
+
+/** The video's content stopped working, so its sessions no longer hold on to clients. */
+export function stopSharing(videoId: string): void {
+  for (const session of sessions.values()) {
+    if (session.videoId === videoId) session.shared = false
+  }
+}
+
+/**
+ * The session this client must keep being sent to, if any: one whose content is playing, or one it
+ * joined that is pending or has just settled.
+ */
 export function capturedSession(
   config: AppConfig,
   videoId: string,
@@ -448,12 +509,14 @@ export function capturedSession(
 ): string | null {
   sweep(config)
   for (const [id, session] of sessions) {
+    if (session.videoId !== videoId) continue
     const { outcome } = session
     const window = session.notice ? NOTICE_CAPTURE_MS : CAPTURE_MS
+    // While the content plays, everyone gets the same placeholder prefix: viewers sync by playlist time.
     if (
-      session.videoId === videoId &&
-      session.members.has(ip) &&
-      (outcome === null || Date.now() - outcome.at < window)
+      isPlaying(session) ||
+      (session.members.has(ip) &&
+        (outcome === null || Date.now() - outcome.at < window))
     ) {
       join(session, ip)
       return id
@@ -679,7 +742,7 @@ function openSession(
   resolution: Promise<ResolvedVideoInfo>,
   checking = false
 ): string | null {
-  if (sessions.size >= MAX_SESSIONS && !removeOldestFailure(config)) {
+  if (sessions.size >= MAX_SESSIONS && !makeRoom(config)) {
     logger.warn(
       'placeholder.session.limit_reached',
       'No placeholder session is free; taking the normal path',
@@ -696,6 +759,8 @@ function openSession(
     createdAt: now,
     lastAccessedAt: now,
     members: new Set([ip]),
+    // Viewers already playing without the placeholder must not be moved to another timeline.
+    shared: Date.now() >= (directPlayUntil.get(videoId) ?? 0),
     checking,
     rejected: false,
     notice: null,
@@ -977,6 +1042,7 @@ export async function sessionSegment(
 /** For tests: drops every session and sets whether the placeholder media counts as generated. */
 export function resetPlaceholderForTests(ready: boolean): void {
   sessions.clear()
+  directPlayUntil.clear()
   mediaReady = ready
   activeRenders = 0
 }
