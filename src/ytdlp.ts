@@ -29,13 +29,16 @@ export interface RunYtdlpOptions {
   timeoutMs: number
   /** Base URL of the bgutil PO Token provider; when set, yt-dlp is told to use it for PO Tokens. */
   potBaseUrl?: string | null
-  /** For video resolution: record its progress (`resolve-progress.ts`). */
+  /**
+   * For video resolution: record its progress (`resolve-progress.ts`). Such a run also gives the
+   * cookie retry `timeoutMs` instead of `cookiesTimeoutMs`.
+   */
   trackProgress?: boolean
   /**
    * Netscape cookies file. While it exists and is non-empty, a failed run is retried once with `--cookies`.
    */
   cookiesFile?: string | null
-  /** Upper bound (ms) for the run with cookies; capped at `timeoutMs`, which applies when omitted. */
+  /** Upper bound (ms) for the run with cookies; capped at `timeoutMs`. Ignored with `trackProgress`. */
   cookiesTimeoutMs?: number
 }
 
@@ -465,10 +468,14 @@ async function runYtdlp(
         ],
         {
           ...options,
-          timeoutMs: Math.min(
-            options.cookiesTimeoutMs ?? options.timeoutMs,
-            options.timeoutMs
-          ),
+          // Where a placeholder can cover the wait, the retry may outlast a slow PO Token or JavaScript challenge.
+          timeoutMs:
+            progressVideoId === undefined
+              ? Math.min(
+                  options.cookiesTimeoutMs ?? options.timeoutMs,
+                  options.timeoutMs
+                )
+              : options.timeoutMs,
         },
         contextLabel,
         logger.newOperationId(),
