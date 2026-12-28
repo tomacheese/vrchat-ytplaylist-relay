@@ -285,6 +285,14 @@ describe('which requests get a session', () => {
     assert.equal(capturedSession(config, 'abcdefghijk', 'a'), retry)
   })
 
+  test('sends a newcomer to a session that resolved, so all share its timeline', async () => {
+    const resolution = deferred()
+    const id = await create('abcdefghijk', 'a', resolution.promise)
+    resolution.resolve(muxed)
+    await vi.advanceTimersByTimeAsync(0)
+    assert.equal(capturedSession(config, 'abcdefghijk', 'b'), id)
+  })
+
   test('removes a settled session after 60 s idle', async () => {
     const resolution = deferred()
     const id = await create('abcdefghijk', 'a', resolution.promise)

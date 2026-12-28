@@ -5,6 +5,7 @@ import { resolveAndServe } from '../media-delivery'
 import { getManifestForClient, resolveVideoIdForPosition } from '../refresh'
 
 const POSITION_PATTERN = /^(\d+)(?:\.mp4)?$/
+const SHARED_PICK_MS = 10 * 60_000
 
 /**
  * GET /{playlistId}/{position}
@@ -20,6 +21,11 @@ const POSITION_PATTERN = /^(\d+)(?:\.mp4)?$/
  */
 export function mediaRouter(config: AppConfig): Router {
   const router = Router()
+  // Viewers of one play each request /random, so a pick is shared until a client that has it asks again.
+  const picks = new Map<
+    string,
+    { position: number; expiresAt: number; servedTo: Set<string> }
+  >()
 
   // Must precede "/:playlistId/:positionFile", which would reject "random" as an invalid position.
   router.get('/:playlistId/random', (req, res, next) => {
@@ -40,8 +46,25 @@ export function mediaRouter(config: AppConfig): Router {
           res.status(404).json({ error: 'playlist has no tracks' })
           return
         }
-        const { position } = tracks[Math.floor(Math.random() * tracks.length)]
-        res.redirect(302, `/${encodeURIComponent(playlistId)}/${position}`)
+        const ip = req.ip ?? ''
+        let pick = picks.get(playlistId)
+        const position = pick?.position
+        if (
+          !pick ||
+          pick.expiresAt <= Date.now() ||
+          pick.servedTo.has(ip) ||
+          tracks.every((track) => track.position !== position)
+        ) {
+          pick = {
+            position:
+              tracks[Math.floor(Math.random() * tracks.length)].position,
+            expiresAt: Date.now() + SHARED_PICK_MS,
+            servedTo: new Set(),
+          }
+          picks.set(playlistId, pick)
+        }
+        pick.servedTo.add(ip)
+        res.redirect(302, `/${encodeURIComponent(playlistId)}/${pick.position}`)
       })
       .catch(next)
   })

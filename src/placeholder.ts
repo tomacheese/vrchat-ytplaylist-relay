@@ -448,13 +448,15 @@ export function capturedSession(
 ): string | null {
   sweep(config)
   for (const [id, session] of sessions) {
+    if (session.videoId !== videoId) continue
     const { outcome } = session
     const window = session.notice ? NOTICE_CAPTURE_MS : CAPTURE_MS
-    if (
-      session.videoId === videoId &&
-      session.members.has(ip) &&
-      (outcome === null || Date.now() - outcome.at < window)
-    ) {
+    // A newcomer joins playable content too: without the placeholder its timeline would be shifted.
+    const captured = session.members.has(ip)
+      ? outcome === null || Date.now() - outcome.at < window
+      : Boolean(outcome?.lines) &&
+        Date.now() - (outcome?.at ?? 0) < config.manifestCacheTtlMs
+    if (captured) {
       join(session, ip)
       return id
     }

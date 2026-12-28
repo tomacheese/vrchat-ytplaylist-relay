@@ -594,6 +594,29 @@ describe('GET /:playlistId/random', () => {
     }
   })
 
+  test('shares a pick between clients until one of them asks again', async () => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0)
+    const from = async (ip: string) => {
+      const res = await fetch(`${baseUrl}/pl1/random`, {
+        redirect: 'manual',
+        headers: { 'x-forwarded-for': ip },
+      })
+      return res.headers.get('location')
+    }
+    try {
+      // The second request of one client always draws anew, whatever earlier tests left behind.
+      await from('192.0.2.1')
+      assert.equal(await from('192.0.2.1'), '/pl1/0')
+      random.mockReturnValue(0.99)
+      assert.equal(await from('192.0.2.2'), '/pl1/0')
+      assert.equal(await from('192.0.2.1'), '/pl1/1')
+      random.mockReturnValue(0)
+      assert.equal(await from('192.0.2.2'), '/pl1/1')
+    } finally {
+      random.mockRestore()
+    }
+  })
+
   test('returns 404 for a Playlist outside the allowlist', async () => {
     const res = await requestRandom('not-registered')
     assert.equal(res.status, 404)
