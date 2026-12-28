@@ -6,7 +6,6 @@ import type { AppConfig } from './config'
 import { ensureLiveRelay } from './live-relay'
 import { hasFreshResolution, isResolutionHeld } from './live-resolve'
 import type { ResolvedVideoInfo } from './live-resolve'
-import { markPlaybackStarted } from './playback-started'
 import { ResolveAbandonedError } from './resolve-queue'
 import { logger } from './logger'
 import { triggerBackgroundDownload } from './media-cache'
@@ -35,10 +34,15 @@ const AHEAD_SEGMENTS = 3
 const SEGMENT_COUNT = 60
 /** A session still pending after this long is failed, so the placeholder never streams indefinitely. */
 const PENDING_LIMIT_MS = 120_000
-/** How long after settling a joined client is still sent to the session (players re-request every 2 s). */
+/**
+ * How long after settling a joined client is still sent to a session whose content is not shared
+ * (players re-request every 2 s).
+ */
 const CAPTURE_MS = 5000
 /** Floor for the idle retention, so a tiny TTL cannot remove a session before its player fetched it. */
 const MIN_RETENTION_MS = 60_000
+/** IP addresses remembered per session; requests can come from any number of them. */
+const MAX_MEMBERS = 100
 // ponytail: fixed cap; make it a setting if a busy server needs more.
 const MAX_SESSIONS = 20
 /** Cannot change once published, so it is fixed (observed YouTube segments: 4-7.7 s). */
@@ -87,6 +91,8 @@ interface Session {
   lastAccessedAt: number
   /** Client IPs that were redirected to this session. */
   members: Set<string>
+  /** Whether every client gets this session while the content plays. */
+  shared: boolean
   /** True until the video check has confirmed a VOD; the session is provisional meanwhile. */
   checking: boolean
   /** True when the video turned out not to belong on the placeholder, so later requests skip it. */
@@ -108,6 +114,8 @@ interface Session {
   outcome: { at: number; lines: string[] | null } | null
 }
 
+/** Videos being played without the placeholder, until when. */
+const directPlayUntil = new Map<string, number>()
 const sessions = new Map<string, Session>()
 
 /** True once the placeholder segments exist. */
@@ -336,8 +344,9 @@ function contentSeconds(lines: string[]): number {
 }
 
 /** Whether viewers who started with the session can still be watching its content. */
-function isPlaying({ outcome }: Session): boolean {
+function isPlaying({ outcome, shared }: Session): boolean {
   return Boolean(
+    shared &&
     outcome?.lines &&
     Date.now() < outcome.at + contentSeconds(outcome.lines) * 1000
   )
@@ -419,12 +428,25 @@ function makeRoom(config: AppConfig): boolean {
       return true
     }
   }
-  // Then the oldest playable one nobody has fetched lately: a late joiner of it goes unaligned.
-  for (const [id, { outcome, lastAccessedAt }] of sessions) {
-    if (outcome?.lines && Date.now() - lastAccessedAt >= MIN_RETENTION_MS) {
-      removeSession(config, id)
-      return true
+  // Then a resolved one nobody has fetched lately. One still playing goes last, the one with the
+  // fewest viewers first, so that requests for many videos drop their own sessions.
+  const idle: Session[] = []
+  for (const session of sessions.values()) {
+    if (!session.outcome?.lines) continue
+    if (Date.now() - session.lastAccessedAt >= MIN_RETENTION_MS) {
+      idle.push(session)
     }
+  }
+  const victim = idle
+    .toSorted(
+      (a, b) =>
+        Number(isPlaying(a)) - Number(isPlaying(b)) ||
+        a.members.size - b.members.size
+    )
+    .at(0)
+  if (victim) {
+    removeSession(config, victim.id)
+    return true
   }
   return false
 }
@@ -453,11 +475,33 @@ function sweep(config: AppConfig): void {
 }
 
 function join(session: Session, ip: string): void {
-  session.members.add(ip)
+  if (session.members.size < MAX_MEMBERS) session.members.add(ip)
   session.lastAccessedAt = Date.now()
 }
 
-/** The session this client must keep being sent to, if any. */
+/** Records a delivery of the video without the placeholder. */
+export function markDirectPlay(
+  videoId: string,
+  durationSeconds: number | undefined
+): void {
+  if (durationSeconds === undefined) return
+  for (const [id, until] of directPlayUntil) {
+    if (Date.now() >= until) directPlayUntil.delete(id)
+  }
+  directPlayUntil.set(videoId, Date.now() + durationSeconds * 1000)
+}
+
+/** The video's content stopped working, so its sessions no longer hold on to clients. */
+export function stopSharing(videoId: string): void {
+  for (const session of sessions.values()) {
+    if (session.videoId === videoId) session.shared = false
+  }
+}
+
+/**
+ * The session this client must keep being sent to, if any: one whose content is playing, or one it
+ * joined that is pending or has just settled.
+ */
 export function capturedSession(
   config: AppConfig,
   videoId: string,
@@ -715,6 +759,8 @@ function openSession(
     createdAt: now,
     lastAccessedAt: now,
     members: new Set([ip]),
+    // Viewers already playing without the placeholder must not be moved to another timeline.
+    shared: Date.now() >= (directPlayUntil.get(videoId) ?? 0),
     checking,
     rejected: false,
     notice: null,
@@ -865,7 +911,6 @@ export function sessionPlaylist(
   }
   if (!notice && outcome !== null && outcome.lines !== null) {
     logContentListed(session, outcome.at)
-    markPlaybackStarted(ip, contentSeconds(outcome.lines))
   }
   return [
     '#EXTM3U',
@@ -997,6 +1042,7 @@ export async function sessionSegment(
 /** For tests: drops every session and sets whether the placeholder media counts as generated. */
 export function resetPlaceholderForTests(ready: boolean): void {
   sessions.clear()
+  directPlayUntil.clear()
   mediaReady = ready
   activeRenders = 0
 }

@@ -241,6 +241,7 @@ export function buildManifest(
     tracks: entries.map((entry) => ({
       position: videoIdToSlot[entry.id],
       title: entry.title ?? '',
+      ...(typeof entry.duration === 'number' && { duration: entry.duration }),
     })),
   }
 

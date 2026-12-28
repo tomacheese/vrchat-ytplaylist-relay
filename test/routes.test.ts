@@ -13,7 +13,6 @@ import {
 } from 'vitest'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
-import { markPlaybackStarted } from '../src/playback-started'
 import { createApp } from '../src/app'
 import type { AppConfig } from '../src/config'
 import {
@@ -21,7 +20,11 @@ import {
   liveRelayDirFor,
   rebuildLiveRelay,
 } from '../src/live-relay'
-import { hasFreshResolution, resolveVideoInfo } from '../src/live-resolve'
+import {
+  hasFreshResolution,
+  isResolutionHeld,
+  resolveVideoInfo,
+} from '../src/live-resolve'
 import { buildManifest, persistSlotState } from '../src/manifest-store'
 import {
   resetPlaceholderForTests,
@@ -47,6 +50,7 @@ vi.mock('../src/live-resolve', async (importOriginal) => {
   return {
     ...actual,
     resolveVideoInfo: vi.fn(),
+    isResolutionHeld: vi.fn(actual.isResolutionHeld),
     hasFreshResolution: vi.fn(actual.hasFreshResolution),
   }
 })
@@ -586,9 +590,9 @@ describe('GET /:playlistId/random', () => {
     [0.99, '/pl1/1'],
   ])('redirects to the selected track (random=%s)', async (value, location) => {
     const random = vi.spyOn(Math, 'random').mockReturnValue(value)
-    // Past the expiry of the pick the previous case left.
+    // Past the pick the previous case left.
     vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(Date.now() + (value + 1) * 2 * 3_600_000)
+    vi.setSystemTime(Date.now() + (value + 1) * 3_600_000)
     try {
       const res = await requestRandom('pl1')
       assert.equal(res.status, 302)
@@ -600,69 +604,81 @@ describe('GET /:playlistId/random', () => {
   })
 
   describe('shared pick', () => {
-    const playlistId = 'plShared'
+    let day = 0
 
     beforeEach(() => {
-      primeManifestCacheForTests(playlistId, {
-        playlistId,
-        generation: 1,
-        updatedAt: Date.now(),
-        tracks: [0, 1, 2].map((position) => ({ position, title: '' })),
-      })
-      config.playlists.push({ playlistId, displayName: 'Shared' })
       vi.useFakeTimers({ toFake: ['Date'] })
+      // Past any pick an earlier test left.
+      vi.setSystemTime(Date.now() + ++day * 86_400_000)
     })
 
     afterEach(() => {
       vi.useRealTimers()
       vi.restoreAllMocks()
-      config.playlists.pop()
     })
 
-    /** The track `ip` gets when a new draw would pick `draw`. */
-    async function from(ip: string, draw = 0): Promise<string | null> {
+    /** The track a viewer gets when a new draw would pick `draw`. */
+    async function from(
+      draw: number,
+      playlistId = 'pl1'
+    ): Promise<string | null> {
       vi.spyOn(Math, 'random').mockReturnValue(draw)
-      const res = await fetch(`${baseUrl}/${playlistId}/random`, {
-        redirect: 'manual',
-        headers: { 'x-forwarded-for': ip },
-      })
+      const res = await requestRandom(playlistId)
       return res.headers.get('location')
     }
 
-    /** Hands `ip` a 100 s video and lets `seconds` pass. */
-    function watch(seconds: number, ...ips: string[]): void {
-      for (const ip of ips) markPlaybackStarted(ip, 100)
+    const later = (seconds: number): void => {
       vi.setSystemTime(Date.now() + seconds * 1000)
     }
 
-    test('a viewer asking again keeps what the others watch', async () => {
-      // Past the expiry of any pick an earlier test left.
-      vi.setSystemTime(Date.now() + 2 * 3_600_000)
-      assert.equal(await from('owner'), '/plShared/0')
-      assert.equal(await from('viewer'), '/plShared/0')
-      // A retry of a failed load, then a reload in the middle of the video.
-      assert.equal(await from('viewer', 0.9), '/plShared/0')
-      watch(50, 'owner', 'viewer')
-      assert.equal(await from('viewer', 0.9), '/plShared/0')
-      assert.equal(await from('late', 0.9), '/plShared/0')
+    test('gives every request the same track until it has ended', async () => {
+      assert.equal(await from(0), '/pl1/0')
+      // A retry, a reload or a late joiner in the middle of the 100 s video.
+      later(99)
+      assert.equal(await from(0.99), '/pl1/0')
+      // The auto-play after the natural end.
+      later(1)
+      assert.equal(await from(0.99), '/pl1/1')
     })
 
-    test('the owner skips after having played, and the others follow', async () => {
-      vi.setSystemTime(Date.now() + 4 * 3_600_000)
-      assert.equal(await from('owner'), '/plShared/0')
-      assert.equal(await from('viewer'), '/plShared/0')
-      assert.equal(await from('owner', 0.4), '/plShared/0')
-      watch(20, 'owner', 'viewer')
-      assert.equal(await from('owner', 0.4), '/plShared/1')
-      assert.equal(await from('viewer', 0.9), '/plShared/1')
+    test('keeps the track of a video longer than an hour', async () => {
+      const playlistId = 'plLong'
+      const { state, manifest } = buildManifest(
+        null,
+        playlistId,
+        100,
+        [
+          { id: 'long1', title: '', duration: 7200 },
+          { id: 'long2', title: '', duration: 7200 },
+        ],
+        Date.now()
+      )
+      persistSlotState(dataDir, state)
+      primeManifestCacheForTests(playlistId, manifest)
+      config.playlists.push({ playlistId, displayName: 'Long' })
+      try {
+        assert.equal(await from(0, playlistId), '/plLong/0')
+        later(5400)
+        assert.equal(await from(0.99, playlistId), '/plLong/0')
+      } finally {
+        config.playlists.pop()
+      }
     })
 
-    test('any viewer moves on once the video has ended', async () => {
-      vi.setSystemTime(Date.now() + 6 * 3_600_000)
-      assert.equal(await from('owner'), '/plShared/0')
-      assert.equal(await from('viewer'), '/plShared/0')
-      watch(100, 'viewer')
-      assert.equal(await from('viewer', 0.4), '/plShared/1')
+    test('replaces a track whose resolution failed', async () => {
+      assert.equal(await from(0), '/pl1/0')
+      vi.mocked(isResolutionHeld).mockImplementation((id) => id === 'v1')
+      try {
+        assert.equal(await from(0.99), '/pl1/1')
+      } finally {
+        vi.mocked(isResolutionHeld).mockReturnValue(false)
+      }
+    })
+
+    test('forgets the pick when another track is played directly', async () => {
+      assert.equal(await from(0), '/pl1/0')
+      await fetch(`${baseUrl}/pl1/1.mp4`, { redirect: 'manual' })
+      assert.equal(await from(0.99), '/pl1/1')
     })
   })
 

@@ -13,10 +13,10 @@ import { logger } from './logger'
 import {
   capturedSession,
   choosePlaceholder,
+  markDirectPlay,
   isSessionAwaited,
   recentlyFailed,
 } from './placeholder'
-import { markPlaybackStarted } from './playback-started'
 import { ResolveAbandonedError } from './resolve-queue'
 
 /**
@@ -259,9 +259,9 @@ export function resolveAndServe(
       let videoDurationSeconds: number | undefined
       let sessionId: string | undefined
       res.once('finish', () => {
-        // A session redirect is not content yet; its playlist records that itself.
+        // A session redirect has the placeholder prefix; any other success plays without it.
         if (sessionId === undefined && res.statusCode < 400) {
-          markPlaybackStarted(res.req.ip ?? '', videoDurationSeconds)
+          markDirectPlay(videoId, videoDurationSeconds)
         }
         const fields = {
           video_id: videoId,

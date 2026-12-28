@@ -11,6 +11,8 @@ import { ResolveAbandonedError } from '../src/resolve-queue'
 import { triggerBackgroundDownload } from '../src/media-cache'
 import {
   capturedSession,
+  markDirectPlay,
+  stopSharing,
   choosePlaceholder,
   isSessionAwaited,
   generatePlaceholderMedia,
@@ -297,6 +299,23 @@ describe('which requests get a session', () => {
     assert.equal(capturedSession(config, 'abcdefghijk', 'late'), id)
     await vi.advanceTimersByTimeAsync(200_000)
     assert.equal(capturedSession(config, 'abcdefghijk', 'later'), null)
+  })
+
+  test('shares no session that stopped working or started after a direct play', async () => {
+    const resolution = deferred()
+    await create('abcdefghijk', 'a', resolution.promise)
+    resolution.resolve(muxed)
+    await vi.advanceTimersByTimeAsync(5000)
+    stopSharing('abcdefghijk')
+    assert.equal(capturedSession(config, 'abcdefghijk', 'a'), null)
+
+    markDirectPlay('lmnopqrstuv', 100)
+    const later = deferred()
+    const own = await create('lmnopqrstuv', 'a', later.promise)
+    later.resolve(muxed)
+    await vi.advanceTimersByTimeAsync(0)
+    assert.equal(capturedSession(config, 'lmnopqrstuv', 'b'), null)
+    assert.equal(capturedSession(config, 'lmnopqrstuv', 'a'), own)
   })
 
   test('removes a settled session after 60 s idle', async () => {
