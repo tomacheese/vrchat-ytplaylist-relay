@@ -7,9 +7,9 @@ import { afterEach, beforeEach, test, vi } from 'vitest'
 import type { AppConfig } from '../src/config'
 import { dashFile } from './helpers/dash-file'
 
-/** Parses a JSON log line into an object for field assertions. */
 vi.mock('../src/live-resolve', () => ({ dropResolution: vi.fn() }))
 
+/** Parses a JSON log line into an object for field assertions. */
 function parseLogRecord(line: string): Record<string, unknown> {
   const parsed: unknown = JSON.parse(line)
   assert.ok(parsed && typeof parsed === 'object' && !Array.isArray(parsed))
