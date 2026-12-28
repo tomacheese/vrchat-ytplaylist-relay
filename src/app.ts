@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import express, { type Express } from 'express'
 import type { NextFunction, Request, Response } from 'express'
 import { VIDEO_ID_PATTERN } from './config'
@@ -14,6 +14,18 @@ import { rootRouter } from './routes/root'
 import { videoRouter } from './routes/video'
 
 const SESSION_ID_PATTERN = /^[\da-f-]{36}$/
+const SEGMENT_FILE_PATTERN = /^(?:live|seg)\d*\.ts$/
+/** New on every start, so a viewer tag cannot be traced back to an address or across restarts. */
+const VIEWER_SALT = randomBytes(32)
+
+/** Groups one client's requests in the logs without recording its address. */
+function viewerTag(req: Request): string {
+  const address = req.get('cf-connecting-ip') ?? req.socket.remoteAddress ?? ''
+  return createHmac('sha256', VIEWER_SALT)
+    .update(address)
+    .digest('hex')
+    .slice(0, 8)
+}
 
 /** Returns the Express route template, never exposing the raw request path when unresolved. */
 function routeTemplate(req: Request): string {
@@ -26,14 +38,17 @@ function routeTemplate(req: Request): string {
   return 'unmatched'
 }
 
-function relayTarget(req: Request): Record<string, string> {
+function relayTarget(req: Request, res: Response): Record<string, string> {
   // Not set for a request that matched no route.
   const params = req.params as Record<string, string> | undefined
-  const videoId = params?.videoId ?? ''
+  // A route addressed by position puts the video it resolved in `res.locals`.
+  const videoId = params?.videoId ?? String(res.locals.videoId ?? '')
   const sessionId = params?.sessionId ?? ''
+  const file = params?.file ?? ''
   return {
     ...(VIDEO_ID_PATTERN.test(videoId) && { video_id: videoId }),
     ...(SESSION_ID_PATTERN.test(sessionId) && { session_id: sessionId }),
+    ...(SEGMENT_FILE_PATTERN.test(file) && { segment: file }),
   }
 }
 
@@ -45,28 +60,34 @@ export function createApp(config: AppConfig): Express {
   app.use((req: Request, res: Response, next: NextFunction) => {
     const requestId = randomUUID()
     const startedAt = performance.now()
+    // Taken now: a closed socket no longer has an address.
+    const viewer = viewerTag(req)
     res.setHeader('X-Request-Id', requestId)
 
     logger.withContext({ request_id: requestId }, () => {
       res.once('finish', () => {
         const route = routeTemplate(req)
         const isHealthCheck = req.method === 'GET' && route === '/health'
-        const isRelaySegmentRequest = [
+        const isRelayRequest = [
           '/live/:videoId/:file',
           '/:playlistId/:position/live/:file',
           '/placeholder/:sessionId/live.m3u8',
           '/placeholder/:sessionId/:file',
         ].includes(route)
+        const target = relayTarget(req, res)
+        // Players poll the playlists every few seconds; the segments tell where they are.
+        const isPlaylistPoll = isRelayRequest && !target.segment
         const statusCode = res.statusCode
-        if ((isHealthCheck || isRelaySegmentRequest) && statusCode < 400) return
+        if ((isHealthCheck || isPlaylistPoll) && statusCode < 400) return
 
         const fields = {
           method: req.method,
           route,
           status_code: statusCode,
           duration_ms: Math.round(performance.now() - startedAt),
-          // Ties a playback error to its video or session; the raw path is never logged.
-          ...(statusCode >= 400 && relayTarget(req)),
+          viewer,
+          // Ties a segment or a playback error to its video or session; the raw path is never logged.
+          ...((isRelayRequest || statusCode >= 400) && target),
         }
         const message = 'HTTP request completed'
         if (statusCode >= 500) {
@@ -83,6 +104,7 @@ export function createApp(config: AppConfig): Express {
         logger.warn('http.request.aborted', 'HTTP request was aborted', {
           method: req.method,
           route: 'incomplete',
+          viewer,
           duration_ms: Math.round(performance.now() - startedAt),
         })
       })

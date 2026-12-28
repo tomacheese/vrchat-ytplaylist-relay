@@ -21,9 +21,21 @@ Depending on the event, `playlist_id`, `video_id`, `status_code`, `mode`, `track
 
 Each request gets a random ID, and the same ID is attached to the logs and returned in the `X-Request-Id` response header. Use it to search for the request and for the refresh or delivery work it triggered.
 
-`http.request.completed` records the method, route template, HTTP status, and duration. A route that cannot be resolved is recorded as `unmatched`, and the request path is not recorded. For a failed request (400 or above) of a relay or placeholder route, `video_id` or `session_id` is added. If the connection closes before processing finishes, `http.request.aborted` is emitted.
+`http.request.completed` records the method, route template, HTTP status, and duration. A route that cannot be resolved is recorded as `unmatched`, and the request path is not recorded. Every record carries `viewer`, as does `http.request.aborted`. Relay and placeholder routes add `video_id` or `session_id`, and `segment` (the requested `.ts` file name, such as `seg12.ts`) for a segment; other routes add `video_id` or `session_id` only for a failed request (400 or above). If the connection closes before processing finishes, `http.request.aborted` is emitted.
 
-Normal success logs for `GET /health` and the relay segment routes are suppressed. Failed responses are logged: 4xx as `warn`, 5xx as `error`.
+`viewer` is the first 8 hex digits of an HMAC of the client address (`cf-connecting-ip` when present, otherwise the socket peer) under a random key made at startup. It groups one viewer's requests without recording the address, and changes on every restart. Viewers behind the same address share a tag, and `cf-connecting-ip` is taken as sent, so it is only a diagnostic hint.
+
+```text
+{"request_id":"2f1c0b7e-5a0d-4d57-9b0f-0c4a3e9d1a11","method":"GET","route":"/live/:videoId/:file","status_code":200,"duration_ms":4,"viewer":"9f2c41ab","video_id":"dQw4w9WgXcQ","segment":"seg12.ts","timestamp":"2026-01-01T00:00:00.000Z","level":"info","event":"http.request.completed","message":"HTTP request completed"}
+```
+
+To see which segments each viewer of a video is fetching:
+
+```bash
+docker logs vrchat-ytplaylist-relay 2>&1 | grep '"video_id":"<videoId>"' | grep '"segment":'
+```
+
+Normal success logs for `GET /health` and for playlist (`live.m3u8`) requests of the relay and placeholder routes are suppressed. Failed responses are logged: 4xx as `warn`, 5xx as `error`.
 
 ```bash
 docker logs vrchat-ytplaylist-relay 2>&1 | grep '"request_id":"<X-Request-Id>"'

@@ -205,6 +205,7 @@ export function liveRouter(config: AppConfig): Router {
           res.status(status).json({ error: resolved.error })
           return
         }
+        res.locals.videoId = resolved.videoId
         serveLiveFile(
           config,
           resolved.videoId,
