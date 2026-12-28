@@ -2286,7 +2286,9 @@ describe('placeholder playlist', () => {
       deliveryFallback: 'youtube',
     })
     resetPlaceholderForTests(true)
-    vi.mocked(checkVod).mockReset().mockResolvedValue({ title: 'A title' })
+    vi.mocked(checkVod)
+      .mockReset()
+      .mockResolvedValue({ verdict: 'vod', title: 'A title' })
   })
 
   afterEach(() => {
@@ -2393,13 +2395,13 @@ describe('placeholder playlist', () => {
 
   test('a live stream behind a slow check gets an error, then the live delivery', async () => {
     vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
-    const check = Promise.withResolvers<'live'>()
+    const check = Promise.withResolvers<{ verdict: 'live' }>()
     vi.mocked(checkVod).mockReturnValue(check.promise)
     const res = await get('/video/abcdefghijk.mp4')
     const location = res.headers.get('location') ?? ''
     assert.ok(location.startsWith('/placeholder/'))
 
-    check.resolve('live')
+    check.resolve({ verdict: 'live' })
     // Lets the session take the answer before the clock moves.
     await new Promise((resolve) => setImmediate(resolve))
     vi.useFakeTimers({ toFake: ['Date'] })
@@ -2419,12 +2421,12 @@ describe('placeholder playlist', () => {
   test('a live stream with a live relay delivery is redirected without reconnecting', async () => {
     config.liveDelivery = 'relay'
     vi.mocked(resolveVideoInfo).mockReturnValue(new Promise(() => undefined))
-    const check = Promise.withResolvers<'live'>()
+    const check = Promise.withResolvers<{ verdict: 'live' }>()
     vi.mocked(checkVod).mockReturnValue(check.promise)
     const res = await get('/video/abcdefghijk.mp4')
     const location = res.headers.get('location') ?? ''
 
-    check.resolve('live')
+    check.resolve({ verdict: 'live' })
     await new Promise((resolve) => setImmediate(resolve))
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(Date.now() + 18_000)
@@ -2507,12 +2509,12 @@ describe('placeholder playlist', () => {
     config.placeholderFailureDisconnect = true
     const resolution = Promise.withResolvers<typeof vodInfo>()
     vi.mocked(resolveVideoInfo).mockReturnValue(resolution.promise)
-    const check = Promise.withResolvers<'live'>()
+    const check = Promise.withResolvers<{ verdict: 'live' }>()
     vi.mocked(checkVod).mockReturnValue(check.promise)
     const res = await get('/video/abcdefghijk.mp4')
     resolution.reject(new Error('yt-dlp failed'))
     await settled()
-    check.resolve('live')
+    check.resolve({ verdict: 'live' })
     await settled()
 
     const ended = await getAfter(18_000, res.headers.get('location') ?? '')

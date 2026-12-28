@@ -10,18 +10,22 @@ import type { ResolvedVideoInfo } from './live-resolve'
 import { ResolveAbandonedError } from './resolve-queue'
 import { logger } from './logger'
 import { triggerBackgroundDownload } from './media-cache'
-import { drawArt } from './placeholder-art'
+import { collectInfo } from './placeholder-info'
+import type { SessionInfo, TrackRef } from './placeholder-info'
 import {
-  artFilter,
-  noticeFilter,
+  buildScreen,
+  channelWidth,
   screenTitle,
-  sessionFilter,
-  STEPS,
+  STAGE_LABELS,
+  titleWidth,
 } from './placeholder-screen'
-import type { Phase } from './placeholder-screen'
-import { getResolveProgress } from './resolve-progress'
+import type { ScreenModel, Stage } from './placeholder-screen'
+import { getResolveProgress, RESOLVE_STAGES } from './resolve-progress'
+import type { ResolveSnapshot } from './resolve-progress'
+import { isResolveQueued } from './resolve-queue'
+import { estimate, recordPrepare } from './resolve-stats'
 import { checkVod } from './vod-check'
-import type { Verdict } from './vod-check'
+import type { CheckResult } from './vod-check'
 import {
   getVodRelayDurations,
   parseMediaPlaylist,
@@ -67,8 +71,6 @@ const NOTICE_CAPTURE_MS = 60_000
 const CLIENT_GONE_MS = 30_000
 /** Upper bound of one ffmpeg run; nothing waits on a render this long. */
 const FFMPEG_TIMEOUT_MS = 10_000
-/** The elapsed time advances in these steps, so one picture serves several segments. */
-const ELAPSED_STEP_SECONDS = 10
 /** Where the segment muxer starts the common segments' timestamps. */
 const MEDIA_START_SECONDS = 1.4
 /** Without it the content's first DTS and audio PTS step back a few tens of milliseconds. */
@@ -87,15 +89,22 @@ export interface Disconnect {
 interface Session {
   id: string
   videoId: string
-  title: string
+  info: SessionInfo
   createdAt: number
   lastAccessedAt: number
   /** Client IPs that were redirected to this session. */
   members: Set<string>
   /** Whether every client gets this session while the content plays. */
   shared: boolean
-  /** True until the video check has confirmed a VOD; the session is provisional meanwhile. */
+  /** True until the video check has answered. */
   checking: boolean
+  /** How long the video check took; undefined without one. */
+  checkMs?: number
+  /** True once the resolution was seen waiting for a slot. */
+  queued: boolean
+  /** The attempt that answered, copied so that a later one does not change what this session shows. */
+  attempt?: ResolveSnapshot
+  resolvedAt?: number
   /** True when the video turned out not to belong on the placeholder, so later requests skip it. */
   rejected: boolean
   /** Why the session ends with a notice and a disconnect instead of `ENDLIST`; null if it does not. */
@@ -173,13 +182,12 @@ function disconnectsOnFailure(config: AppConfig): boolean {
 }
 
 /** Encoder options of one two-second picture, shared by every placeholder screen. */
-function clipArgs(art: string, filter: string, out: string): string[] {
+function clipArgs(filter: string, thumbnail: boolean, out: string): string[] {
   // Filtered once and then repeated, so the cost does not grow with the frame count.
   const repeat = `loop=loop=${String(CLIP_FRAMES - 1)}:size=1:start=0,setpts=N/${String(FRAME_RATE)}/TB`
   return [
-    '-i',
-    art,
-    '-vf',
+    ...(thumbnail ? ['-f', 'jpeg_pipe', '-i', 'thumb.jpg'] : []),
+    '-filter_complex',
     `${filter},scale=1920:1080,format=yuv420p,${repeat}`,
     '-r',
     String(FRAME_RATE),
@@ -205,22 +213,20 @@ function clipArgs(art: string, filter: string, out: string): string[] {
   ]
 }
 
-/** The background with everything that does not differ between sessions; `null` is the common one. */
-async function generateArt(dir: string, phase: Phase | null): Promise<string> {
-  const name = phase ?? 'common'
-  const source = path.join(dir, `${name}.ppm`)
-  const image = path.join(dir, `${name}.png`)
-  await fs.promises.writeFile(source, drawArt(phase && STEPS[phase]))
-  await runFfmpeg(
-    ['-i', source, '-vf', artFilter(phase), '-frames:v', '1', image],
-    PENDING_LIMIT_MS
-  )
-  return image
+/** A screen that knows nothing about a video: the common segments and the generic notices. */
+function emptyModel(notice: ScreenModel['notice']): ScreenModel {
+  return {
+    title: '',
+    channel: '',
+    stages: STAGE_LABELS.map(() => ({ state: 'waiting' })),
+    status: null,
+    expected: null,
+    notice,
+  }
 }
 
 /**
- * Generates the art of each phase and the common silent segments `ph0.ts` to `ph59.ts`, which show
- * the heading only. Never rejects.
+ * Generates the generic notices and the common silent segments `ph0.ts` to `ph59.ts`. Never rejects.
  */
 export async function generatePlaceholderMedia(
   config: AppConfig
@@ -230,29 +236,20 @@ export async function generatePlaceholderMedia(
     // Also drops the session renders left by a previous process.
     await fs.promises.rm(dir, { recursive: true, force: true })
     await fs.promises.mkdir(dir, { recursive: true })
-    for (const phase of Object.keys(STEPS) as Phase[]) {
-      await generateArt(dir, phase)
-    }
-    const common = await generateArt(dir, null)
-    // Over the plain background: the common art already carries the loading heading.
-    const renderNotice = (
-      kind: 'live' | 'failure',
-      filter: string
+    const render = (
+      notice: ScreenModel['notice'],
+      out: string
     ): Promise<void> =>
       runFfmpeg(
-        clipArgs(
-          path.join(dir, 'common.ppm'),
-          filter,
-          noticeClip(config, kind)
-        ),
+        clipArgs(buildScreen(emptyModel(notice)).filter, false, out),
         PENDING_LIMIT_MS
       )
-    await renderNotice('live', noticeFilter(switchesByItself(config)))
+    await render(switchesByItself(config), noticeClip(config, 'live'))
     if (disconnectsOnFailure(config)) {
-      await renderNotice('failure', noticeFilter('failure'))
+      await render('failure', noticeClip(config, 'failure'))
     }
     const commonClip = path.join(dir, 'common-clip.ts')
-    await runFfmpeg(clipArgs(common, 'null', commonClip), PENDING_LIMIT_MS)
+    await render(null, commonClip)
     const args = [
       '-stream_loop',
       String(SEGMENT_COUNT - 1),
@@ -296,20 +293,13 @@ export async function generatePlaceholderMedia(
   }
 }
 
-/** drawtext reads the title from a file, so untrusted text never enters the filter syntax. */
-function writeTitle(config: AppConfig, sessionId: string, title: string): void {
-  try {
-    const dir = sessionDir(config, sessionId)
-    fs.mkdirSync(dir, { recursive: true })
-    // drawtext rejects an empty file, and the title is unknown while the video is being checked.
-    fs.writeFileSync(path.join(dir, 'title.txt'), screenTitle(title) || ' ')
-  } catch (error) {
-    // Rendering then fails, and the common segments are served.
-    logger.warn(
-      'placeholder.media.failed',
-      'Failed to prepare placeholder session files',
-      { error }
-    )
+/** Writes what drawtext reads; renamed into place because a render may be reading the old file. */
+function writeTextFiles(dir: string, files: Record<string, string>): void {
+  fs.mkdirSync(dir, { recursive: true })
+  for (const [name, content] of Object.entries(files)) {
+    const file = path.join(dir, name)
+    fs.writeFileSync(`${file}.tmp`, content)
+    fs.renameSync(`${file}.tmp`, file)
   }
 }
 
@@ -353,6 +343,18 @@ function isPlaying({ outcome, shared }: Session): boolean {
   )
 }
 
+/** The attempt the session may show: one that runs, or ended since the session was opened. */
+function currentAttempt({
+  videoId,
+  createdAt,
+}: Session): ResolveSnapshot | undefined {
+  const attempt = getResolveProgress(videoId)
+  const current =
+    attempt.startedAt !== null &&
+    (attempt.endedAt === null || attempt.endedAt >= createdAt)
+  return current ? attempt : undefined
+}
+
 /** Settles a pending session once; later results are ignored. */
 function settle(
   session: Session,
@@ -363,6 +365,7 @@ function settle(
   if (lines === null && session.disconnectsOnFailure) {
     session.notice ??= 'failure'
   }
+  session.attempt ??= currentAttempt(session)
   session.outcome = { at: Date.now(), lines }
   const fields = {
     video_id: session.videoId,
@@ -648,17 +651,19 @@ async function fill(
   try {
     const info = await resolution
     session.preparing = true
+    session.attempt = currentAttempt(session)
+    session.resolvedAt = Date.now()
     // The redirect to the session skips the normal flow, so its background download starts here.
     if (!info.isLive && config.vodBackgroundCache) {
       triggerBackgroundDownload(config, videoId)
     }
     // A live stream goes to its own delivery on the next request, not to another placeholder.
     if (info.isLive) reject(session)
-    settle(
-      session,
-      info.isLive ? null : await contentLines(config, videoId, info),
-      info.durationSeconds
-    )
+    const lines = info.isLive ? null : await contentLines(config, videoId, info)
+    if (lines !== null && session.outcome === null) {
+      recordPrepare(config.dataDir, Date.now() - session.resolvedAt)
+    }
+    settle(session, lines, info.durationSeconds)
   } catch (error) {
     if (error instanceof ResolveAbandonedError) {
       // Not a failure of the video. A settled session stays: it may still be redirecting a viewer.
@@ -674,17 +679,125 @@ async function fill(
   }
 }
 
+function noticeArgument(
+  config: AppConfig,
+  { notice }: Session
+): boolean | 'failure' {
+  return notice === 'failure' ? 'failure' : switchesByItself(config)
+}
+
+const JST_TIME = new Intl.DateTimeFormat('ja-JP', {
+  timeZone: 'Asia/Tokyo',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+})
+
+/** What the session shows now; a settled one is judged at the time it settled. */
+function screenModel(
+  config: AppConfig,
+  session: Session,
+  notice: boolean
+): ScreenModel {
+  const { outcome, info, resolvedAt, preparing, checking } = session
+  const at = outcome?.at ?? Date.now()
+  const ready = outcome !== null && outcome.lines !== null
+  const failed = outcome !== null && outcome.lines === null
+  const queued = !preparing && isResolveQueued(session.videoId)
+  session.queued ||= queued
+  const attempt =
+    session.attempt ??
+    (queued || preparing || outcome !== null
+      ? undefined
+      : currentAttempt(session))
+  const durations = attempt?.durations ?? {}
+  const estimates = estimate(
+    config.dataDir,
+    attempt?.cookies ? 'cookies' : 'anonymous'
+  )
+
+  const reached = attempt ? RESOLVE_STAGES.indexOf(attempt.stage) : 0
+  // When the running stage began.
+  let stageStart = attempt?.startedAt ?? session.createdAt
+  const resolveStages = RESOLVE_STAGES.map((stage, i): Stage => {
+    const durationMs = durations[stage]
+    if (durationMs !== undefined && (preparing || i < reached)) {
+      stageStart += durationMs
+      return { state: 'done', durationMs }
+    }
+    const estimateMs = estimates.stages[stage]
+    if (preparing || queued || failed || i !== reached) {
+      return {
+        state: 'waiting',
+        estimateMs: preparing ? undefined : estimateMs,
+      }
+    }
+    const exceeded = estimateMs !== undefined && at - stageStart > estimateMs
+    return { state: 'running', estimateMs, exceeded }
+  })
+
+  const prepareMs = estimates.prepareMs ?? undefined
+  let prepare: Stage = { state: 'waiting', estimateMs: prepareMs }
+  if (ready) {
+    prepare = {
+      state: 'done',
+      durationMs:
+        resolvedAt === undefined ? undefined : outcome.at - resolvedAt,
+    }
+  } else if (preparing && !failed && resolvedAt !== undefined) {
+    const exceeded = prepareMs !== undefined && at - resolvedAt > prepareMs
+    prepare = { state: 'running', estimateMs: prepareMs, exceeded }
+  }
+
+  const retried = attempt?.cookies ? attempt.firstAttemptMs : null
+  let status: ScreenModel['status'] = null
+  if (failed && !session.notice) status = { kind: 'failed' }
+  else if (queued) status = { kind: 'queued' }
+  else if (retried !== null) {
+    status = { kind: 'retry', firstAttemptMs: retried, resolved: preparing }
+  }
+
+  let expected: string | null = null
+  const { resolveMs } = estimates
+  if (!queued && !failed && resolveMs !== null && prepareMs !== undefined) {
+    // Counted from the attempt that is actually running, if it started late.
+    const late = session.queued || retried !== null
+    const base = (late ? attempt?.startedAt : null) ?? session.createdAt
+    const time = base + resolveMs + prepareMs
+    expected = at > time ? '超過' : `${JST_TIME.format(time)} JST`
+  }
+
+  return {
+    videoId: session.videoId,
+    title: screenTitle(info.title ?? '', titleWidth),
+    channel: screenTitle(info.channel ?? '', channelWidth, undefined, 1),
+    lengthSeconds: info.lengthSeconds,
+    playlistNumber: info.playlistNumber,
+    thumbnail: info.thumbnail,
+    stages: [
+      checking
+        ? { state: 'running' }
+        : { state: 'done', durationMs: session.checkMs },
+      ...resolveStages,
+      prepare,
+    ],
+    status,
+    expected,
+    notice: notice && session.notice ? noticeArgument(config, session) : null,
+  }
+}
+
 /** Encodes one two-second picture of the screen. */
 async function renderClip(
   config: AppConfig,
   sessionId: string,
-  phase: Phase,
-  text: string,
+  filter: string,
+  thumbnail: boolean,
   name: string
 ): Promise<string> {
   const dir = sessionDir(config, sessionId)
-  const art = path.resolve(placeholderMediaDir(config), `${phase}.png`)
-  const args = clipArgs(art, text, `${name}.tmp`)
+  const args = clipArgs(filter, thumbnail, `${name}.tmp`)
   await runFfmpeg(args, FFMPEG_TIMEOUT_MS, dir)
   const file = path.join(dir, name)
   await fs.promises.rename(`${file}.tmp`, file)
@@ -692,34 +805,44 @@ async function renderClip(
 }
 
 /**
- * The picture for what the session shows now, encoded only if no segment has needed it yet.
- * Null when it has to be encoded but no render slot is free.
+ * The picture for what the session shows now, encoded only if it has not been encoded yet. Null when
+ * it has to be encoded but cannot be now.
+ * @param notice - Whether to draw the session's notice instead of its progress
  */
 function requestClip(
   config: AppConfig,
   sessionId: string,
   session: Session,
-  index: number
+  notice = false
 ): Promise<string> | null {
-  const ready = session.outcome !== null && session.outcome.lines !== null
-  let phase: Phase = session.checking ? 'checking' : 'resolving'
-  if (session.preparing) phase = 'preparing'
-  if (ready) phase = 'ready'
-  const elapsed = index * SEGMENT_SECONDS
-  const text = sessionFilter(
-    { progress: getResolveProgress(session.videoId), phase },
-    elapsed - (elapsed % ELAPSED_STEP_SECONDS)
-  )
-  const key = `${phase}:${session.title}:${text}`
-  const existing = session.clips.get(key)
-  if (existing) return existing
-  if (activeRenders >= MAX_RENDERS) return null
+  let filter: string
+  let thumbnail: boolean
+  let key: string
+  try {
+    const model = screenModel(config, session, notice)
+    const screen = buildScreen(model)
+    filter = screen.filter
+    thumbnail = model.thumbnail !== undefined
+    key = JSON.stringify([filter, screen.textFiles, thumbnail])
+    const existing = session.clips.get(key)
+    if (existing) return existing
+    if (activeRenders >= MAX_RENDERS) return null
+    writeTextFiles(sessionDir(config, sessionId), screen.textFiles)
+  } catch (error) {
+    // The common segments are served instead.
+    logger.warn(
+      'placeholder.media.failed',
+      'Failed to prepare a placeholder picture',
+      { video_id: session.videoId, error }
+    )
+    return null
+  }
 
   activeRenders++
   const name = `clip-${randomUUID()}.ts`
-  const clip = renderClip(config, sessionId, phase, text, name)
+  const clip = renderClip(config, sessionId, filter, thumbnail, name)
     .then((file) => {
-      session.lastClip = file
+      if (!notice) session.lastClip = file
       return file
     })
     .catch((error: unknown) => {
@@ -739,13 +862,37 @@ function requestClip(
   return clip
 }
 
+/** What a failed session hands to the one that replaces it. */
+interface Previous {
+  info: SessionInfo
+  thumbnail: Buffer | null
+}
+
+function previousFrom(config: AppConfig, session: Session): Previous {
+  let thumbnail: Buffer | null = null
+  try {
+    thumbnail = fs.readFileSync(
+      path.join(sessionDir(config, session.id), 'thumb.jpg')
+    )
+  } catch {
+    // Fetched again.
+  }
+  return { info: { ...session.info }, thumbnail }
+}
+
+interface OpenOptions {
+  track?: TrackRef
+  previous?: Previous
+  checking?: boolean
+  checkMs?: number
+}
+
 function openSession(
   config: AppConfig,
   videoId: string,
   ip: string,
-  title: string,
   resolution: Promise<ResolvedVideoInfo>,
-  checking = false
+  { track, previous, checking = false, checkMs }: OpenOptions
 ): string | null {
   if (sessions.size >= MAX_SESSIONS && !makeRoom(config)) {
     logger.warn(
@@ -756,17 +903,37 @@ function openSession(
     return null
   }
   const id = randomUUID()
+  const dir = sessionDir(config, id)
+  const initial = previous && { ...previous.info }
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    if (previous?.thumbnail) {
+      fs.writeFileSync(path.join(dir, 'thumb.jpg'), previous.thumbnail)
+    } else if (initial) {
+      delete initial.thumbnail
+    }
+  } catch (error) {
+    // The thumbnail is then left out, or the common segments are served.
+    logger.warn(
+      'placeholder.media.failed',
+      'Failed to prepare placeholder session files',
+      { error }
+    )
+    if (initial) delete initial.thumbnail
+  }
   const now = Date.now()
   const session: Session = {
     id,
     videoId,
-    title,
+    info: collectInfo(config, videoId, dir, track, initial),
     createdAt: now,
     lastAccessedAt: now,
     members: new Set([ip]),
     // Viewers already playing without the placeholder must not be moved to another timeline.
     shared: Date.now() >= (directPlayUntil.get(videoId) ?? 0),
     checking,
+    checkMs,
+    queued: false,
     rejected: false,
     notice: null,
     disconnectsOnFailure: disconnectsOnFailure(config),
@@ -778,39 +945,35 @@ function openSession(
     outcome: null,
   }
   sessions.set(id, session)
-  writeTitle(config, id, title)
   logger.info('placeholder.session.created', 'Placeholder session created', {
     video_id: videoId,
     session_id: id,
   })
   void fill(config, session, resolution)
   // Encoded ahead of the first segment request.
-  requestClip(config, id, session, 0)?.catch(() => undefined)
+  requestClip(config, id, session)?.catch(() => undefined)
   return id
 }
 
 /**
- * Confirms a provisional session, or ends it for a live stream. An undetermined answer leaves it to
- * yt-dlp.
+ * Ends a provisional session's check stage, and the session itself for a live stream. An undetermined
+ * answer leaves it to yt-dlp.
  */
 function confirmSession(
-  config: AppConfig,
   sessionId: string,
-  video: Verdict
+  check: CheckResult | null,
+  checkMs: number
 ): void {
   const session = sessions.get(sessionId)
-  if (!session || video === null) return
-  if (video === 'live') {
-    // Rejecting a failed session would take its YouTube fallback away.
-    if (session.disconnectsOnFailure && session.outcome !== null) return
-    // A resolution that has already settled the session keeps its result.
-    reject(session)
-    settle(session, null)
-    return
-  }
+  if (!session) return
   session.checking = false
-  session.title = video.title
-  writeTitle(config, sessionId, video.title)
+  session.checkMs = checkMs
+  if (check?.verdict !== 'live') return
+  // Rejecting a failed session would take its YouTube fallback away.
+  if (session.disconnectsOnFailure && session.outcome !== null) return
+  // A resolution that has already settled the session keeps its result.
+  reject(session)
+  settle(session, null)
 }
 
 /**
@@ -824,7 +987,8 @@ export async function choosePlaceholder(
   config: AppConfig,
   videoId: string,
   ip: string,
-  resolution: Promise<ResolvedVideoInfo>
+  resolution: Promise<ResolvedVideoInfo>,
+  track?: TrackRef
 ): Promise<string | null> {
   // Attached before any early return: a joining request never awaits its resolution otherwise.
   resolution.catch(() => undefined)
@@ -837,9 +1001,11 @@ export async function choosePlaceholder(
   if (isResolutionHeld(videoId) || isRejected(videoId)) return null
   const failed = failedSession(videoId)
   if (failed !== null) {
+    const previous = previousFrom(config, failed)
     removeOldFailures(config, videoId)
-    return openSession(config, videoId, ip, failed.title, resolution)
+    return openSession(config, videoId, ip, resolution, { track, previous })
   }
+  const checkStartedAt = Date.now()
   const check = checkVod(videoId)
   let timer: NodeJS.Timeout | undefined
   const slow = new Promise<'slow'>((resolve) => {
@@ -851,18 +1017,23 @@ export async function choosePlaceholder(
     slow,
   ])
   clearTimeout(timer)
-  if (first === 'resolved' || first === 'live') return null
+  if (first === 'resolved') return null
+  if (first !== 'slow' && first?.verdict === 'live') return null
   // Concurrent requests may have created sessions while this one waited.
   const joined = joinPending(videoId, ip)
   if (joined !== null) return joined
   if (isRejected(videoId)) return null
-  if (first !== 'slow' && first !== null) {
-    return openSession(config, videoId, ip, first.title, resolution)
+  if (first !== 'slow') {
+    const checkMs = Date.now() - checkStartedAt
+    return openSession(config, videoId, ip, resolution, { track, checkMs })
   }
-  const id = openSession(config, videoId, ip, '', resolution, true)
+  const id = openSession(config, videoId, ip, resolution, {
+    track,
+    checking: true,
+  })
   if (id !== null) {
-    void check.then((video) => {
-      confirmSession(config, id, video)
+    void check.then((result) => {
+      confirmSession(id, result, Date.now() - checkStartedAt)
     })
   }
   return id
@@ -942,22 +1113,36 @@ export function sessionPlaylist(
   ].join('\n')
 }
 
-/** The current picture, or the previous one while the current one is not available. */
-async function currentClip(
-  config: AppConfig,
-  sessionId: string,
-  session: Session,
-  index: number
-): Promise<string | null> {
-  const clip = requestClip(config, sessionId, session, index)
-  if (clip === null) return session.lastClip
+/** `clip`, or null if it is not ready within `RENDER_WAIT_MS`. */
+async function soon(clip: Promise<string>): Promise<string | null> {
   let timer: NodeJS.Timeout | undefined
   const tooSlow = new Promise<null>((resolve) => {
     timer = setTimeout(resolve, RENDER_WAIT_MS, null)
   })
   const file = await Promise.race([clip.catch(() => null), tooSlow])
   clearTimeout(timer)
-  return file ?? session.lastClip
+  return file
+}
+
+/** The current picture, or the previous one while the current one is not available. */
+async function currentClip(
+  config: AppConfig,
+  sessionId: string,
+  session: Session
+): Promise<string | null> {
+  const clip = requestClip(config, sessionId, session)
+  return (clip && (await soon(clip))) ?? session.lastClip
+}
+
+/** The session's own notice picture, or the generic one while that is not available. */
+async function currentNotice(
+  config: AppConfig,
+  sessionId: string,
+  session: Session,
+  kind: 'live' | 'failure'
+): Promise<string> {
+  const clip = requestClip(config, sessionId, session, true)
+  return (clip && (await soon(clip))) ?? noticeClip(config, kind)
 }
 
 /** Puts a picture at segment `index`'s timestamps with the common segment's audio, without encoding. */
@@ -1023,8 +1208,8 @@ export async function sessionSegment(
     if (!segment) {
       const clip =
         session.notice && index >= progressCount(session)
-          ? noticeClip(config, session.notice)
-          : await currentClip(config, sessionId, session, index)
+          ? await currentNotice(config, sessionId, session, session.notice)
+          : await currentClip(config, sessionId, session)
       if (clip === null) return common
       // Another request may have started it while this one waited for the picture.
       segment =

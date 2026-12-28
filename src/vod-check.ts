@@ -10,6 +10,7 @@ interface PlayerResponse {
     isLive?: unknown
     lengthSeconds?: unknown
     title?: unknown
+    author?: unknown
   }
   microformat?: {
     playerMicroformatRenderer?: {
@@ -42,17 +43,22 @@ function isVodResponse(body: PlayerResponse): boolean {
   )
 }
 
-/** A confirmed VOD with its title, a stream that is live now, or anything else (null). */
-export type Verdict = 'live' | { title: string } | null
+/** What one answer of the player API says. `verdict` is null when it confirms neither. */
+export interface CheckResult {
+  verdict: 'vod' | 'live' | null
+  title?: string
+  channel?: string
+  lengthSeconds?: number
+}
 
 /** Running and recent checks by videoId; `expiresAt` is infinite while one is running. */
 const checks = new Map<
   string,
-  { result: Promise<Verdict>; expiresAt: number }
+  { result: Promise<CheckResult | null>; expiresAt: number }
 >()
 
 /** Asks the player API once. Throws when it gives no answer. */
-async function fetchVerdict(videoId: string): Promise<Verdict> {
+async function fetchVerdict(videoId: string): Promise<CheckResult> {
   const res = await fetch(PLAYER_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -66,24 +72,26 @@ async function fetchVerdict(videoId: string): Promise<Verdict> {
   })
   if (!res.ok) throw new Error(`HTTP ${String(res.status)}`)
   const body = (await res.json()) as PlayerResponse
-  if (
+  const live =
     body.videoDetails?.isLive === true ||
     body.microformat?.playerMicroformatRenderer?.liveBroadcastDetails
       ?.isLiveNow === true
-  ) {
-    return 'live'
+  const { title, author, lengthSeconds } = body.videoDetails ?? {}
+  const result: CheckResult = {
+    verdict: live ? 'live' : isVodResponse(body) ? 'vod' : null,
   }
-  if (!isVodResponse(body)) return null
-  const title = body.videoDetails?.title
-  return { title: typeof title === 'string' ? title : '' }
+  if (typeof title === 'string' && title !== '') result.title = title
+  if (typeof author === 'string' && author !== '') result.channel = author
+  if (Number(lengthSeconds) > 0) result.lengthSeconds = Number(lengthSeconds)
+  return result
 }
 
 /**
- * Lightweight check (about 0.2 s, no cookies) used only to decide whether to serve the placeholder;
- * yt-dlp stays authoritative. Every failure means "undetermined", which is null.
+ * Lightweight check (about 0.2 s, no cookies) that decides whether to serve the placeholder and names
+ * the video on it; yt-dlp stays authoritative. A request that gets no answer resolves null.
  * Concurrent calls share one request, and an answer is reused for `CACHE_TTL_MS`; failures are not.
  */
-export function checkVod(videoId: string): Promise<Verdict> {
+export function checkVod(videoId: string): Promise<CheckResult | null> {
   const now = Date.now()
   for (const [id, { expiresAt }] of checks) {
     if (expiresAt <= now) checks.delete(id)
@@ -91,7 +99,10 @@ export function checkVod(videoId: string): Promise<Verdict> {
   const existing = checks.get(videoId)
   if (existing) return existing.result
 
-  const check = { result: Promise.resolve<Verdict>(null), expiresAt: Infinity }
+  const check = {
+    result: Promise.resolve<CheckResult | null>(null),
+    expiresAt: Infinity,
+  }
   checks.set(videoId, check)
   check.result = fetchVerdict(videoId)
     .then((verdict) => {

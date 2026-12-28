@@ -145,6 +145,7 @@ export function mediaRouter(config: AppConfig): Router {
           config,
           videoId,
           {
+            track: { playlistId, position },
             // playlistId is already allowlisted by the caller (isPlaylistAllowed).
             // Static analysis tools cannot track that safety across the function boundary,
             // so re-validate the format explicitly right before building the Redirect target,
