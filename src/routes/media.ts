@@ -170,8 +170,7 @@ export function mediaRouter(config: AppConfig): Router {
     }
     const position = Number(match[1])
 
-    // The function passed to the Router is not async; errors are handled by .catch() at the end of the
-    // Promise chain (Express 4 handlers are expected to return void; avoids no-misused-promises).
+    // The .catch() at the end of the Promise chain answers a failure with 502.
     resolveVideoIdForPosition(config, playlistId, position)
       .then((resolved) => {
         if ('error' in resolved) {

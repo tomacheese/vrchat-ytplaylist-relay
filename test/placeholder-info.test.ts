@@ -115,6 +115,28 @@ test('keeps what a failed session had and writes nothing into a removed director
   assert.equal(fs.existsSync(gone), false)
 })
 
+test('asks no video check when a failed session had every text', async () => {
+  stubFetch({})
+  collectInfo(config, ID, dir, undefined, {
+    title: 'kept',
+    channel: 'kept',
+    lengthSeconds: 5,
+    thumbnail: 'hq',
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(vi.mocked(checkVod).mock.calls.length, 0)
+})
+
+test('logs the error of a thumbnail that cannot be fetched', async () => {
+  stubFetch({ 'hqdefault.jpg': () => jpeg() })
+  const info = collectInfo(config, ID, dir, undefined, undefined)
+  await vi.waitFor(() => {
+    assert.equal(info.thumbnail, 'hq')
+  })
+  const fields = vi.mocked(logger.info).mock.calls[0][2] as { error: Error }
+  assert.equal(fields.error.message, 'HTTP 404')
+})
+
 test('requests no thumbnail for a malformed video ID', async () => {
   const urls = stubFetch({})
   const info = collectInfo(config, '../x?y=1', dir, undefined, undefined)

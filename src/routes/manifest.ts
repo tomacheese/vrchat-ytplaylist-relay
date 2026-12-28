@@ -19,8 +19,7 @@ export function manifestRouter(config: AppConfig): Router {
       return
     }
 
-    // The function passed to the Router is not async; errors are handled by .catch(next) at the end of the
-    // Promise chain (Express 4 handlers are expected to return void; avoids no-misused-promises).
+    // Errors are forwarded to Express by the .catch(next) at the end of the Promise chain.
     getManifestForClient(config, playlistId)
       .then(({ manifest, error = 'manifest not available yet' }) => {
         if (!manifest) {

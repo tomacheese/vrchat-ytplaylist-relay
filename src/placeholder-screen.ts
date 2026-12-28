@@ -94,7 +94,8 @@ export function screenTitle(
   // Splits by code point, so an emoji is not cut in half.
   // eslint-disable-next-line unicorn/prefer-spread
   const characters = Array.from(
-    text.replaceAll(/[\p{Cc}\p{Bidi_Control}]+/gu, ' ').trim()
+    // U+3031 and U+3032 are made for vertical text and spill out of a horizontal line.
+    text.replaceAll(/[\p{Cc}\p{Bidi_Control}\u3031\u3032]+/gu, ' ').trim()
   )
   const lines: string[][] = [[]]
   let used = 0
@@ -335,7 +336,7 @@ export function buildScreen(model: ScreenModel): {
           ...model.stages.flatMap((stage, i) => stageFilters(stage, i)),
           ...(status === null
             ? []
-            : [label(650, status, 20, ORANGE, '(w-tw)/2')]),
+            : [label(637, status, 20, ORANGE, '(w-tw)/2')]),
         ]
       : noticeLines(model.notice)),
     label(699, buildLabel(), 16, GREY, 'w-tw-40'),

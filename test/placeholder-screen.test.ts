@@ -232,3 +232,12 @@ test('a finished attempt is logged with the time spent in each stage', () => {
   vi.useRealTimers()
   info.mockRestore()
 })
+
+test('screenTitle replaces the vertical repeat marks', () => {
+  assert.equal(screenTitle('a〱b〲c', width), 'a b c')
+})
+
+test('the status line is centered at y=630', () => {
+  const { filter } = buildScreen(model)
+  assert.ok(filter.includes("y=637-ascent:text='1回目の取得は"))
+})

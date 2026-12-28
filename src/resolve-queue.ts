@@ -22,7 +22,10 @@ export class ResolveAbandonedError extends Error {
 let active = 0
 const waiting: Waiter[] = []
 
-/** A background resolution starts only when nothing else runs, so viewers always find free slots. */
+/**
+ * A background resolution starts only when nothing else runs. With a limit of 1, a viewer can still
+ * have to wait for it.
+ */
 function startWaiting(): void {
   for (let i = waiting.length - 1; i >= 0; i--) {
     if (!waiting[i].wanted()) waiting.splice(i, 1)[0].drop()
