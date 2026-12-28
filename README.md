@@ -260,7 +260,7 @@ services:
 
 Logs go to stdout / stderr as one JSON object per line. Each line has `timestamp`, `level`, `event`, and `message`, plus `request_id`, `operation_id`, duration, and Playlist / video IDs where relevant. The `X-Request-Id` HTTP response header matches the log `request_id`.
 
-`/health` and Live / VOD segment requests omit logs on normal success; failures are logged. Authorization, Cookie, client IP, request body / query, video titles, and full media URLs are not logged. The log sanitizer redacts known credentials, but there is no guarantee that unknown secrets are detected. Do not pass sensitive values to log fields.
+`/health` and Live / VOD / placeholder playlist requests omit logs on normal success; segment requests are logged with a per-process viewer tag, and failures are logged. Authorization, Cookie, client IP, request body / query, video titles, and full media URLs are not logged. The log sanitizer redacts known credentials, but there is no guarantee that unknown secrets are detected. Do not pass sensitive values to log fields.
 
 ```bash
 docker logs -f vrchat-ytplaylist-relay

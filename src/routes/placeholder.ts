@@ -13,6 +13,7 @@ export function placeholderRouter(config: AppConfig): Router {
   const router = Router()
 
   router.get('/placeholder/:sessionId/live.m3u8', (req, res) => {
+    Object.assign(res.locals, req.params)
     const playlist = sessionPlaylist(config, req.params.sessionId, req.ip ?? '')
     // A redirected player keeps polling this URL, so an unknown session must not loop it.
     if (playlist === null) {
@@ -31,6 +32,7 @@ export function placeholderRouter(config: AppConfig): Router {
   })
 
   router.get('/placeholder/:sessionId/:file', (req, res, next) => {
+    Object.assign(res.locals, req.params)
     const match = SEGMENT_PATTERN.exec(req.params.file)
     if (!match) {
       res.status(404).json({ error: 'invalid file' })

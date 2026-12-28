@@ -413,6 +413,98 @@ test('GET /:playlistId/:position/live/:file returns 404 when the live-relay file
   }
 })
 
+test('successful segment requests are logged with a viewer tag instead of the address', async () => {
+  const output = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+  const outDir = liveRelayDirFor(config, 'liveVideo01')
+  fs.mkdirSync(outDir, { recursive: true })
+  fs.writeFileSync(path.join(outDir, 'live0.ts'), 'ts')
+  try {
+    for (const [route, address] of [
+      ['/pl1/1/live/live0.ts', '198.51.100.7'],
+      ['/live/liveVideo01/live0.ts', '198.51.100.7'],
+      ['/live/liveVideo01/live0.ts', '198.51.100.8'],
+    ]) {
+      const res = await fetch(`${baseUrl}${route}`, {
+        headers: { 'CF-Connecting-IP': address },
+      })
+      assert.equal(res.status, 200)
+      await res.text()
+    }
+    await vi.waitFor(() => {
+      assert.equal(output.mock.calls.length, 3)
+    })
+    const lines = output.mock.calls.map(([line]) => line as string)
+    const records = lines.map((line) => parseLogRecord(line))
+    for (const record of records) {
+      assert.equal(record.event, 'http.request.completed')
+      assert.equal(record.segment, 'live0.ts')
+      assert.equal(record.video_id, 'liveVideo01')
+      assert.match(record.viewer as string, /^[\da-f]{8}$/)
+    }
+    assert.equal(records[0].viewer, records[1].viewer)
+    assert.notEqual(records[0].viewer, records[2].viewer)
+    assert.ok(lines.every((line) => !line.includes('198.51.100.')))
+  } finally {
+    output.mockRestore()
+    fs.rmSync(outDir, { recursive: true, force: true })
+  }
+})
+
+test('a segment that cannot be sent is still logged with its video and segment', async () => {
+  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  try {
+    for (const route of [
+      '/pl1/1/live/live9.ts',
+      '/live/liveVideo01/live9.ts',
+    ]) {
+      output.mockClear()
+      const res = await fetch(`${baseUrl}${route}`)
+      assert.equal(res.status, 404)
+      await res.text()
+      await vi.waitFor(() => {
+        const record = output.mock.calls
+          .map(([line]) => parseLogRecord(line as string))
+          .find((entry) => entry.event === 'http.request.completed')
+        assert.equal(record?.video_id, 'liveVideo01')
+        assert.equal(record.segment, 'live9.ts')
+      })
+    }
+  } finally {
+    output.mockRestore()
+  }
+})
+
+test('an abandoned segment request is logged with its video and segment', async () => {
+  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const rebuild = Promise.withResolvers<'refused'>()
+  vi.mocked(rebuildLiveRelay).mockReturnValue(rebuild.promise)
+  try {
+    const controller = new AbortController()
+    const request = fetch(`${baseUrl}/live/abandoned01/seg3.ts`, {
+      signal: controller.signal,
+    })
+    await vi.waitFor(() => {
+      assert.ok(
+        vi
+          .mocked(rebuildLiveRelay)
+          .mock.calls.some(([, videoId]) => videoId === 'abandoned01')
+      )
+    })
+    controller.abort()
+    await assert.rejects(request, { name: 'AbortError' })
+    await vi.waitFor(() => {
+      const record = output.mock.calls
+        .map(([line]) => parseLogRecord(line as string))
+        .find((entry) => entry.event === 'http.request.aborted')
+      assert.equal(record?.video_id, 'abandoned01')
+      assert.equal(record.segment, 'seg3.ts')
+    })
+  } finally {
+    rebuild.resolve('refused')
+    output.mockRestore()
+  }
+})
+
 test('a failed relay request logs which video it was for', async () => {
   const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   try {
@@ -2644,7 +2736,16 @@ describe('placeholder playlist', () => {
     const base = location.replace('live.m3u8', '')
 
     // No art for ffmpeg to read, so rendering fails and the common segment is served.
+    const output = vi.spyOn(console, 'log')
     assert.equal(await text(`${base}seg0.ts`), 'common segment')
+    await vi.waitFor(() => {
+      const record = output.mock.calls
+        .map(([line]) => parseLogRecord(line as string))
+        .find((entry) => entry.event === 'http.request.completed')
+      assert.equal(record?.segment, 'seg0.ts')
+      assert.equal(record.session_id, base.split('/').at(-2))
+    })
+    output.mockRestore()
     assert.equal(await status(`${base}seg3.ts`), 404)
     assert.equal(await status(`${base}title.txt`), 404)
     assert.equal(await status('/placeholder/unknown/seg0.ts'), 404)
