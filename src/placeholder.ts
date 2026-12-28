@@ -811,7 +811,6 @@ async function renderClip(
  */
 function requestClip(
   config: AppConfig,
-  sessionId: string,
   session: Session,
   notice = false
 ): Promise<string> | null {
@@ -827,7 +826,7 @@ function requestClip(
     const existing = session.clips.get(key)
     if (existing) return existing
     if (activeRenders >= MAX_RENDERS) return null
-    writeTextFiles(sessionDir(config, sessionId), screen.textFiles)
+    writeTextFiles(sessionDir(config, session.id), screen.textFiles)
   } catch (error) {
     // The common segments are served instead.
     logger.warn(
@@ -840,7 +839,7 @@ function requestClip(
 
   activeRenders++
   const name = `clip-${randomUUID()}.ts`
-  const clip = renderClip(config, sessionId, filter, thumbnail, name)
+  const clip = renderClip(config, session.id, filter, thumbnail, name)
     .then((file) => {
       if (!notice) session.lastClip = file
       return file
@@ -951,7 +950,7 @@ function openSession(
   })
   void fill(config, session, resolution)
   // Encoded ahead of the first segment request.
-  requestClip(config, id, session)?.catch(() => undefined)
+  requestClip(config, session)?.catch(() => undefined)
   return id
 }
 
@@ -1127,21 +1126,19 @@ async function soon(clip: Promise<string>): Promise<string | null> {
 /** The current picture, or the previous one while the current one is not available. */
 async function currentClip(
   config: AppConfig,
-  sessionId: string,
   session: Session
 ): Promise<string | null> {
-  const clip = requestClip(config, sessionId, session)
+  const clip = requestClip(config, session)
   return (clip && (await soon(clip))) ?? session.lastClip
 }
 
 /** The session's own notice picture, or the generic one while that is not available. */
 async function currentNotice(
   config: AppConfig,
-  sessionId: string,
   session: Session,
   kind: 'live' | 'failure'
 ): Promise<string> {
-  const clip = requestClip(config, sessionId, session, true)
+  const clip = requestClip(config, session, true)
   return (clip && (await soon(clip))) ?? noticeClip(config, kind)
 }
 
@@ -1208,13 +1205,13 @@ export async function sessionSegment(
     if (!segment) {
       const clip =
         session.notice && index >= progressCount(session)
-          ? await currentNotice(config, sessionId, session, session.notice)
-          : await currentClip(config, sessionId, session)
+          ? await currentNotice(config, session, session.notice)
+          : await currentClip(config, session)
       if (clip === null) return common
       // Another request may have started it while this one waited for the picture.
       segment =
         session.segments.get(index) ??
-        remuxSegment(config, sessionId, clip, index)
+        remuxSegment(config, session.id, clip, index)
       session.segments.set(index, segment)
     }
     return await segment

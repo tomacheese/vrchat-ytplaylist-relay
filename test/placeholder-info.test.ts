@@ -114,3 +114,12 @@ test('keeps what a failed session had and writes nothing into a removed director
   assert.equal(info.thumbnail, undefined)
   assert.equal(fs.existsSync(gone), false)
 })
+
+test('requests no thumbnail for a malformed video ID', async () => {
+  const urls = stubFetch({})
+  const info = collectInfo(config, '../x?y=1', dir, undefined, undefined)
+  await vi.waitFor(() => {
+    assert.equal(info.title, 'from check')
+  })
+  assert.deepEqual(urls, [])
+})

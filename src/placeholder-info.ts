@@ -1,6 +1,7 @@
 /** What a placeholder session knows about its video, gathered without delaying anything. */
 import fs from 'node:fs'
 import path from 'node:path'
+import { VIDEO_ID_PATTERN } from './config'
 import type { AppConfig } from './config'
 import { logger } from './logger'
 import { peekCachedManifest } from './refresh'
@@ -61,6 +62,8 @@ async function fetchThumbnail(
   dir: string,
   info: SessionInfo
 ): Promise<void> {
+  // A Playlist listing's ID has not been checked, unlike one from a `/video/` route.
+  if (!VIDEO_ID_PATTERN.test(videoId)) return
   for (const [kind, name] of [
     ['maxres', 'maxresdefault'],
     ['hq', 'hqdefault'],
