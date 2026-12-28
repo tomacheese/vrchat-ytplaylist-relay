@@ -614,7 +614,7 @@ async function startLiveRelay(
   }
 
   const info = await resolveFor(config, videoId, required === 'live')
-  const source = muxSource(info)
+  const source = muxSource(info, required === 'live' ? undefined : required)
   if (required !== undefined) {
     const matches = required === 'live' ? info.isLive : source !== null
     if (!matches) {
@@ -724,7 +724,7 @@ export async function rebuildLiveRelay(
 
     const kind = getRelayHistory(config.dataDir, videoId)?.kind
     const allowed =
-      kind === 'vod'
+      kind === 'vod' || kind === 'dash'
         ? config.vodDelivery === 'relay'
         : kind === 'live' && !segment && config.liveDelivery === 'proxy'
     // A held failure would spend the restart bound without running yt-dlp.

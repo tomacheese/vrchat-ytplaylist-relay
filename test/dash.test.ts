@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { parseDashIndex } from '../src/dash'
+import { muxSource, parseDashIndex } from '../src/dash'
 import { dashFile } from './helpers/dash-file'
 
 test('parseDashIndex returns the init segment and the byte range of each fragment', () => {
@@ -25,4 +25,25 @@ test('parseDashIndex rejects a head without a complete sidx', () => {
   assert.throws(() => parseDashIndex(bytes.subarray(0, init.length + 20)), {
     message: 'no complete sidx box in the DASH head',
   })
+})
+
+test('muxSource keeps to the source an earlier relay used', () => {
+  const dash = {
+    videoUrl: 'https://g.example/v',
+    audioUrl: 'https://g.example/a',
+  }
+  const hls = {
+    isLive: false,
+    hlsMasterManifestUrl: 'https://g.example/master.m3u8',
+    hlsIsMaster: true,
+    dash,
+  }
+  const dashOnly = { ...hls, hlsMasterManifestUrl: null, hlsIsMaster: false }
+
+  assert.equal(muxSource(hls), hls.hlsMasterManifestUrl)
+  assert.equal(muxSource(hls, 'vod'), hls.hlsMasterManifestUrl)
+  assert.equal(muxSource(hls, 'dash'), dash)
+  assert.equal(muxSource(dashOnly), dash)
+  assert.equal(muxSource(dashOnly, 'vod'), null)
+  assert.equal(muxSource({ ...hls, dash: undefined }, 'dash'), null)
 })

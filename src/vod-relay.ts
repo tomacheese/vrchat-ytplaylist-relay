@@ -682,7 +682,11 @@ export async function ensureVodRelay(
     buildVodPlaylist(state.video.segments)
   )
   vods.set(videoId, state)
-  recordRelay(config.dataDir, videoId, 'vod')
+  recordRelay(
+    config.dataDir,
+    videoId,
+    typeof source === 'string' ? 'vod' : 'dash'
+  )
   logger.info('relay.vod.preparation.completed', 'VOD relay prepared', {
     video_id: videoId,
     operation: 'relay.vod.preparation',

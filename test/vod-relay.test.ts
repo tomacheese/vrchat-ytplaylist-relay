@@ -658,6 +658,9 @@ test('a DASH relay cuts the overlapping audio fragments to each video fragment',
     bodies.push(fs.readFileSync(file, 'latin1').replaceAll(/[^[\]av0-9]/g, ''))
   }
 
+  const { getRelayHistory } = await import('../src/relay-history')
+  assert.equal(getRelayHistory(root, 'testVideo01')?.kind, 'dash')
+
   // The fake ffmpeg concatenates its inputs: each is an init segment followed by fragments.
   assert.deepEqual(
     bodies.map((body) => body.match(/\[[av]\d\]/g)),

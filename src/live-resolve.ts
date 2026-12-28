@@ -26,7 +26,7 @@ export interface ResolvedVideoInfo {
   hlsIsMaster: boolean
   /** Length of the video as yt-dlp reports it; absent for live streams. */
   durationSeconds?: number
-  /** Set for a VOD without HLS that offers AVC1 and AAC as DASH files. */
+  /** Set for a VOD that offers AVC1 and AAC as DASH files; used when it has no HLS. */
   dash?: DashSource
 }
 
@@ -264,7 +264,7 @@ export async function resolveVideoInfo(
     )) as YtdlpVideoJson
     const isLive = raw.is_live === true
     const hls = extractHlsMasterManifestUrl(videoId, raw.formats, isLive)
-    const dash = !isLive && hls.url === null ? extractDash(raw.formats) : null
+    const dash = isLive ? null : extractDash(raw.formats)
     const info: ResolvedVideoInfo = {
       isLive,
       hlsMasterManifestUrl: hls.url,

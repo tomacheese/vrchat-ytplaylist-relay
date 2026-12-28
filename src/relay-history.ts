@@ -3,8 +3,8 @@ import path from 'node:path'
 import { logger } from './logger'
 import { writeFileAtomic } from './manifest-store'
 
-/** `live`: ffmpeg relay, `vod`: segments muxed on demand. */
-export type RelayKind = 'live' | 'vod'
+/** `live`: ffmpeg relay; `vod` / `dash`: segments muxed on demand from HLS / DASH. */
+export type RelayKind = 'live' | 'vod' | 'dash'
 
 /** A relay that existed, kept across teardown and process restarts. */
 export interface RelayHistory {
@@ -26,7 +26,7 @@ function isRelayHistory(value: unknown): value is RelayHistory {
   if (typeof value !== 'object' || value === null) return false
   const { kind, restarts } = value as Partial<RelayHistory>
   return (
-    (kind === 'live' || kind === 'vod') &&
+    (kind === 'live' || kind === 'vod' || kind === 'dash') &&
     Array.isArray(restarts) &&
     restarts.every((time) => Number.isFinite(time))
   )

@@ -1,6 +1,7 @@
 /** YouTube DASH formats: one fragmented MP4 per stream, indexed by its `sidx` box. */
 
 import type { ResolvedVideoInfo } from './live-resolve'
+import type { RelayKind } from './relay-history'
 
 /** Video-only AVC1 and audio-only AAC stream URLs of one video. */
 export interface DashSource {
@@ -65,8 +66,19 @@ export function parseDashIndex(head: Buffer): {
   throw new Error('no complete sidx box in the DASH head')
 }
 
-/** What the VOD relay muxes per segment for this video; null if it needs no muxing or has no source. */
-export function muxSource(info: ResolvedVideoInfo): string | DashSource | null {
+/**
+ * What the VOD relay muxes per segment for this video; null if it needs no muxing or has no source.
+ * @param kind - Restricts the source to the one an earlier relay used, whose segment boundaries a
+ *   player may still hold
+ */
+export function muxSource(
+  info: ResolvedVideoInfo,
+  kind?: Exclude<RelayKind, 'live'>
+): string | DashSource | null {
   if (info.isLive) return null
-  return info.dash ?? (info.hlsIsMaster ? info.hlsMasterManifestUrl : null)
+  if (kind === 'dash') return info.dash ?? null
+  if (info.hlsMasterManifestUrl === null) {
+    return kind === 'vod' ? null : (info.dash ?? null)
+  }
+  return info.hlsIsMaster ? info.hlsMasterManifestUrl : null
 }
