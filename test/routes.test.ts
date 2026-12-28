@@ -1601,7 +1601,7 @@ test.skipIf(process.env.RUN_INTEGRATION !== '1')(
       null,
       'pl1',
       100,
-      [{ id: 'q-4GMtXpFUc', title: 'Track 1', duration: 100 }],
+      [{ id: 'jNQXAC9IVRw', title: 'Track 1', duration: 100 }],
       Date.now()
     )
     persistSlotState(proxyDataDir, state)
@@ -1633,7 +1633,8 @@ test.skipIf(process.env.RUN_INTEGRATION !== '1')(
       }
       fs.rmSync(proxyDataDir, { recursive: true, force: true })
     }
-  }
+  },
+  600_000
 )
 
 test('GET /:playlistId/:position.mp4 with relay and the background cache falls back to a YouTube redirect when uncached', async () => {
@@ -2397,6 +2398,7 @@ describe('placeholder playlist', () => {
   test.each([
     'after=0',
     'after=61',
+    'after=01',
     'after=x',
     'after=1&after=2',
     'after[a]=1',
@@ -2409,13 +2411,35 @@ describe('placeholder playlist', () => {
   })
 
   test('accepts a valid after and ignores it on other files', async () => {
-    for (const route of ['seg0.ts?after=3', 'seg0.ts']) {
+    for (const route of ['seg0.ts?after=3', 'seg0.ts?after=60', 'seg0.ts']) {
       const res = await get(`/live/abcdefghijk/${route}`)
       assert.deepEqual(await res.json(), { error: 'unknown segment' })
     }
     const res = await get('/live/abcdefghijk/live.m3u8?after=0')
     const body = await res.text()
     assert.ok(!body.includes('invalid after'))
+  })
+
+  test('still wants a resolution only while its request is open', async () => {
+    config.placeholderPlaylist = false
+    const resolution = Promise.withResolvers<typeof vodInfo>()
+    vi.mocked(resolveVideoInfo).mockReturnValue(resolution.promise)
+    const controller = new AbortController()
+    const request = fetch(`${baseUrl}/video/abcdefghijk.mp4`, {
+      signal: controller.signal,
+    }).catch(() => undefined)
+    await vi.waitFor(() => {
+      assert.equal(vi.mocked(resolveVideoInfo).mock.calls.length, 1)
+    })
+    const { wanted } = vi.mocked(resolveVideoInfo).mock.calls[0][1]
+    assert.ok(wanted)
+    assert.equal(wanted(), true)
+    controller.abort()
+    await request
+    await vi.waitFor(() => {
+      assert.equal(wanted(), false)
+    })
+    resolution.reject(new Error('abandoned'))
   })
 
   test('answers a slow VOD with a session and keeps the client on it', async () => {

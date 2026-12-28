@@ -378,6 +378,31 @@ test('ensureVodSegment serves a shifted, padded copy that concurrent requests sh
   )
 })
 
+test('ensureVodSegment runs one timestamp shift at a time', async () => {
+  const { ensureVodSegment } = await import('../src/vod-relay')
+  await prepareRelay({ vodPrefetchWindow: 0 })
+  let running = 0
+  let most = 0
+  const original = spawnMock.getMockImplementation()
+  assert.ok(original)
+  spawnMock.mockImplementation((command, args) => {
+    const child = original(command, args)
+    if (args.includes('-copyts')) {
+      most = Math.max(most, ++running)
+      child.once('close', () => running--)
+    }
+    return child
+  })
+  try {
+    await Promise.all(
+      [0, 1, 2].map((i) => ensureVodSegment('testVideo01', i, 6.45))
+    )
+  } finally {
+    spawnMock.mockImplementation(original)
+  }
+  assert.equal(most, 1)
+})
+
 test('stopVodRelay waits for a shift whose segment is still being muxed', async () => {
   const { ensureVodSegment, stopVodRelay } = await import('../src/vod-relay')
   const outDir = await prepareRelay({ vodPrefetchWindow: 0 })

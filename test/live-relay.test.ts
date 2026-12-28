@@ -166,6 +166,21 @@ test('ensureLiveRelay waits for an in-flight stop and keeps the new relay output
   assert.ok(fs.existsSync(second.outDir))
 })
 
+test('a torn down relay is deleted before stopLiveRelay resolves', async () => {
+  const { ensureLiveRelay, stopLiveRelay } = await import('../src/live-relay')
+  const first = await ensureLiveRelay(
+    makeConfig({ liveRelayIdleTtlMs: 0 }),
+    'testVideo01'
+  )
+  assert.ok('outDir' in first)
+
+  // ffmpeg exits with nobody watching, which tears the relay down.
+  emitters[0].emit('close', 0)
+  await stopLiveRelay('testVideo01')
+
+  assert.equal(fs.existsSync(first.outDir), false)
+})
+
 test('touchLiveRelay keeps a videoId alive across another videoId eviction scan', async () => {
   const { ensureLiveRelay, touchLiveRelay } = await import('../src/live-relay')
   const config = makeConfig({ liveRelayIdleTtlMs: 200 })

@@ -201,9 +201,7 @@ export function stopLiveRelay(videoId: string): Promise<void> {
  * Relays still starting (no first segment yet) are never treated as idle: lastAccessedAt is only
  * updated after startup, so a slow start would otherwise be evicted (startup failure itself is
  * handled by the `waitForFirstSegment` timeout).
- * ponytail: no dedicated setInterval here; evaluated inline in `prepareRelays()` like VOD's
- * runEviction() in downloadAndCache(). Stale processes can linger until the next request;
- * add a background job if that matters.
+ * Runs before a relay is started or rebuilt, and periodically from `ensureSweeper`.
  */
 async function evictIdleLiveRelays(idleTtlMs: number): Promise<void> {
   const now = Date.now()
@@ -411,16 +409,14 @@ function processSignals(): Pick<
 /** Removes a relay that is still registered as `state` and deletes its files. */
 function tearDownRelay(state: LiveRelayState): void {
   if (relays.get(state.videoId) !== state) return
-  relays.delete(state.videoId)
-  fs.promises
-    .rm(state.outDir, { recursive: true, force: true })
-    .catch((error: unknown) => {
-      logger.warn(
-        'relay.live.cleanup.failed',
-        'Failed to remove live relay files',
-        { video_id: state.videoId, error }
-      )
-    })
+  // Registered in `stopping`, so that a new relay does not share the directory being deleted.
+  stopLiveRelay(state.videoId).catch((error: unknown) => {
+    logger.warn(
+      'relay.live.cleanup.failed',
+      'Failed to remove live relay files',
+      { video_id: state.videoId, error }
+    )
+  })
 }
 
 /**

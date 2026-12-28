@@ -540,11 +540,14 @@ test('resolveVideoInfo uses the anonymous result without running yt-dlp with coo
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-live-resolve-'))
   const scriptPath = path.join(tmpDir, 'fake-ytdlp.mjs')
   const cookiesFile = path.join(tmpDir, 'cookies.txt')
+  const marker = path.join(tmpDir, 'cookie-run')
   fs.writeFileSync(cookiesFile, '# Netscape HTTP Cookie File\nx\n')
   fs.writeFileSync(
     scriptPath,
     `#!/usr/bin/env node
-const formats = process.argv.includes('--cookies')
+const cookies = process.argv.includes('--cookies')
+if (cookies) (await import('node:fs')).writeFileSync(${JSON.stringify(marker)}, '')
+const formats = cookies
   ? []
   : [{ protocol: 'm3u8_native', manifest_url: 'https://example.com/master.m3u8', vcodec: 'vp9' }]
 process.stdout.write(JSON.stringify({ is_live: false, formats }))
@@ -559,6 +562,7 @@ process.stdout.write(JSON.stringify({ is_live: false, formats }))
     cookiesFile,
   })
   assert.equal(info.hlsMasterManifestUrl, 'https://example.com/master.m3u8')
+  assert.equal(fs.existsSync(marker), false)
 })
 
 test('resolveVideoInfo drops the older entry when a cache-bypassing run finds no HLS manifest', async () => {

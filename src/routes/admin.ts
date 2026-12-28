@@ -50,8 +50,7 @@ export function adminRouter(config: AppConfig): Router {
   })
 
   router.post('/admin/refresh', (_req, res, next) => {
-    // Express 4 handlers are expected to return void, so the function passed to the Router is not async;
-    // errors are handled by .catch(next) at the end of the Promise chain (avoids no-misused-promises).
+    // Errors are forwarded to Express by the .catch(next) at the end of the Promise chain.
     refreshAll(config)
       .then((results) => {
         const ok = results.every((r) => r.ok)

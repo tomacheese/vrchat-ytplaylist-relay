@@ -6,6 +6,7 @@ import { DASH_HEAD_BYTES, parseDashIndex } from './dash'
 import type { DashSource } from './dash'
 import { attr, fetchAvc1Master, toHttpsUrl } from './hls-filter'
 import { dropResolution } from './live-resolve'
+import { KeyedMutex } from './lock'
 import { logger } from './logger'
 import { recordRelay } from './relay-history'
 import { padContinuity } from './ts-continuity'
@@ -391,6 +392,8 @@ function getSegment(state: VodRelayState, k: number): Promise<string> {
   return pending
 }
 
+const shiftMutex = new KeyedMutex()
+
 /** Writes a copy of muxed segment k whose timestamps are `shiftSeconds` later. */
 async function shiftSegment(
   state: VodRelayState,
@@ -399,33 +402,36 @@ async function shiftSegment(
   file: string
 ): Promise<void> {
   const source = await getSegment(state, k)
-  try {
-    await runFfmpeg([
-      '-copyts',
-      '-itsoffset',
-      shiftSeconds.toFixed(3),
-      '-i',
-      source,
-      '-map',
-      '0',
-      '-c',
-      'copy',
-      '-muxdelay',
-      '0',
-      '-muxpreload',
-      '0',
-      '-f',
-      'mpegts',
-      `${file}.tmp`,
-    ])
-    const shifted = await fs.promises.readFile(`${file}.tmp`)
-    await fs.promises.writeFile(`${file}.tmp`, padContinuity(shifted))
-    await fs.promises.rename(`${file}.tmp`, file)
-    const { size } = await fs.promises.stat(file)
-    state.bytes += size
-  } finally {
-    await fs.promises.rm(`${file}.tmp`, { force: true })
-  }
+  // ponytail: one shift at a time across all videos; a stream copy is short.
+  await shiftMutex.run('shift', async () => {
+    try {
+      await runFfmpeg([
+        '-copyts',
+        '-itsoffset',
+        shiftSeconds.toFixed(3),
+        '-i',
+        source,
+        '-map',
+        '0',
+        '-c',
+        'copy',
+        '-muxdelay',
+        '0',
+        '-muxpreload',
+        '0',
+        '-f',
+        'mpegts',
+        `${file}.tmp`,
+      ])
+      const shifted = await fs.promises.readFile(`${file}.tmp`)
+      await fs.promises.writeFile(`${file}.tmp`, padContinuity(shifted))
+      await fs.promises.rename(`${file}.tmp`, file)
+      const { size } = await fs.promises.stat(file)
+      state.bytes += size
+    } finally {
+      await fs.promises.rm(`${file}.tmp`, { force: true })
+    }
+  })
 }
 
 /** Like `getSegment`, for the shifted copy. In flight from the start, so a teardown waits for it. */

@@ -29,7 +29,7 @@ function failed(videoId: string, item: string, error: unknown): void {
   logger.info('placeholder.info.failed', 'Failed to get video information', {
     video_id: videoId,
     item,
-    error_name: error instanceof Error ? error.name : 'unknown',
+    error,
   })
 }
 
@@ -85,10 +85,16 @@ async function fetchThumbnail(
 }
 
 async function fetchTexts(videoId: string, info: SessionInfo): Promise<void> {
-  const check = await checkVod(videoId)
-  info.title ??= check?.title
-  info.channel ??= check?.channel
-  info.lengthSeconds ??= check?.lengthSeconds
+  if (
+    info.title === undefined ||
+    info.channel === undefined ||
+    info.lengthSeconds === undefined
+  ) {
+    const check = await checkVod(videoId)
+    info.title ??= check?.title
+    info.channel ??= check?.channel
+    info.lengthSeconds ??= check?.lengthSeconds
+  }
   if (info.title !== undefined && info.channel !== undefined) return
   try {
     const watch = encodeURIComponent(

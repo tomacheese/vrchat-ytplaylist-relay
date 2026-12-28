@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { AppConfig } from './config'
 import { muxSource } from './dash'
+import { padContinuity } from './ts-continuity'
 import { ensureLiveRelay } from './live-relay'
 import {
   dropResolution,
@@ -40,7 +41,7 @@ const SEGMENT_SECONDS = 2
 /** Placeholder segments published ahead of the elapsed time. */
 const AHEAD_SEGMENTS = 3
 /** Length of the generated placeholder (120 s). */
-const SEGMENT_COUNT = 60
+export const SEGMENT_COUNT = 60
 /** A session still pending after this long is failed, so the placeholder never streams indefinitely. */
 const PENDING_LIMIT_MS = 120_000
 /**
@@ -114,7 +115,7 @@ interface Session {
   /** Why the session ends with a notice and a disconnect instead of `ENDLIST`; null if it does not. */
   notice: 'live' | 'failure' | null
   disconnectsOnFailure: boolean
-  /** True once yt-dlp has answered. */
+  /** True once yt-dlp has answered while the session was still pending. */
   preparing: boolean
   /** Encoded two-second pictures by what they show; failed ones are removed so they are retried. */
   clips: Map<string, Promise<string>>
@@ -190,7 +191,7 @@ function disconnectsOnFailure(config: AppConfig): boolean {
 
 /** Encoder options of one two-second picture, shared by every placeholder screen. */
 function clipArgs(filter: string, thumbnail: boolean, out: string): string[] {
-  // Filtered once and then repeated, so the cost does not grow with the frame count.
+  // Filtered once and then repeated, so the filter cost does not grow with the frame count.
   const repeat = `loop=loop=${String(CLIP_FRAMES - 1)}:size=1:start=0,setpts=N/${String(FRAME_RATE)}/TB`
   return [
     // One thread each for the filters and x264: more multiply the memory of an encode.
@@ -235,6 +236,14 @@ function emptyModel(notice: ScreenModel['notice']): ScreenModel {
     expected: null,
     notice,
   }
+}
+
+/** Lets independently muxed segments follow each other without continuity counter jumps. */
+async function padSegment(file: string): Promise<void> {
+  await fs.promises.writeFile(
+    file,
+    padContinuity(await fs.promises.readFile(file))
+  )
 }
 
 /**
@@ -295,6 +304,9 @@ export async function generatePlaceholderMedia(
       path.join(dir, 'ph%d.ts'),
     ]
     await runFfmpeg(args, PENDING_LIMIT_MS)
+    for (let i = 0; i < SEGMENT_COUNT; i++) {
+      await padSegment(path.join(dir, `ph${String(i)}.ts`))
+    }
     mediaReady = true
   } catch (error) {
     logger.error(
@@ -669,9 +681,13 @@ async function fill(
   const { videoId } = session
   try {
     const info = await resolution
-    session.preparing = true
-    session.attempt = currentAttempt(session)
-    session.resolvedAt = Date.now()
+    const resolvedAt = Date.now()
+    // A session that already ended keeps showing how it ended.
+    if (session.outcome === null) {
+      session.preparing = true
+      session.attempt = currentAttempt(session)
+      session.resolvedAt = resolvedAt
+    }
     // The redirect to the session skips the normal flow, so its background download starts here.
     if (!info.isLive && config.vodBackgroundCache) {
       triggerBackgroundDownload(config, videoId)
@@ -680,7 +696,7 @@ async function fill(
     if (info.isLive) reject(session)
     const lines = info.isLive ? null : await contentLines(config, videoId, info)
     if (lines !== null && session.outcome === null) {
-      recordPrepare(config.dataDir, Date.now() - session.resolvedAt)
+      recordPrepare(config.dataDir, Date.now() - resolvedAt)
     }
     settle(session, lines, info.durationSeconds)
   } catch (error) {
@@ -723,7 +739,8 @@ function screenModel(
   const at = outcome?.at ?? Date.now()
   const ready = outcome !== null && outcome.lines !== null
   const failed = outcome !== null && outcome.lines === null
-  const queued = !preparing && isResolveQueued(session.videoId)
+  const queued =
+    outcome === null && !preparing && isResolveQueued(session.videoId)
   session.queued ||= queued
   const attempt =
     session.attempt ??
@@ -795,7 +812,7 @@ function screenModel(
     playlistNumber: info.playlistNumber,
     thumbnail: info.thumbnail,
     stages: [
-      checking
+      checking && !preparing && outcome === null
         ? { state: 'running' }
         : { state: 'done', durationMs: session.checkMs },
       ...resolveStages,
@@ -1212,6 +1229,7 @@ async function remuxSegment(
     `${path.basename(file)}.tmp`,
   ]
   await runFfmpeg(args, FFMPEG_TIMEOUT_MS, dir)
+  await padSegment(`${file}.tmp`)
   await fs.promises.rename(`${file}.tmp`, file)
   return file
 }

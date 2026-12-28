@@ -12,9 +12,8 @@ import {
   rebuildLiveRelay,
   touchLiveRelay,
 } from '../live-relay'
-import { stopSharing } from '../placeholder'
+import { SEGMENT_COUNT, contentShiftSeconds, stopSharing } from '../placeholder'
 import { logger } from '../logger'
-import { contentShiftSeconds } from '../placeholder'
 import { ensureVodSegment } from '../vod-relay'
 import { resolveVideoIdForPosition } from '../refresh'
 
@@ -25,8 +24,8 @@ const POSITION_PATTERN = /^(\d+)$/
  */
 const LIVE_FILE_PATTERN = /^live\.m3u8$|^live\d+\.ts$|^seg\d+\.ts$/
 const VOD_SEGMENT_PATTERN = /^seg(\d+)\.ts$/
-/** Placeholder segments before the content (`../placeholder` lists at most 60). */
-const AFTER_PATTERN = /^([1-9]|[1-5]\d|60)$/
+/** `after`: the number of placeholder segments before the content, at most `SEGMENT_COUNT`. */
+const AFTER_PATTERN = /^[1-9]\d*$/
 
 /** Never rejects: without a relay the request is answered from what is on disk. */
 async function rebuildRelay(
@@ -100,7 +99,9 @@ function sendLiveFile(
   if (
     nested ||
     (after !== undefined &&
-      (typeof after !== 'string' || !AFTER_PATTERN.test(after)))
+      (typeof after !== 'string' ||
+        !AFTER_PATTERN.test(after) ||
+        Number(after) > SEGMENT_COUNT))
   ) {
     res.status(404).json({ error: 'invalid after' })
     return
