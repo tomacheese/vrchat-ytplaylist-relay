@@ -1601,7 +1601,7 @@ test.skipIf(process.env.RUN_INTEGRATION !== '1')(
       null,
       'pl1',
       100,
-      [{ id: 'q-4GMtXpFUc', title: 'Track 1', duration: 100 }],
+      [{ id: 'jNQXAC9IVRw', title: 'Track 1', duration: 100 }],
       Date.now()
     )
     persistSlotState(proxyDataDir, state)
@@ -1633,7 +1633,8 @@ test.skipIf(process.env.RUN_INTEGRATION !== '1')(
       }
       fs.rmSync(proxyDataDir, { recursive: true, force: true })
     }
-  }
+  },
+  600_000
 )
 
 test('GET /:playlistId/:position.mp4 with relay and the background cache falls back to a YouTube redirect when uncached', async () => {

@@ -14,7 +14,7 @@ import { ensureLiveRelay, stopLiveRelay } from '../src/live-relay'
 const shouldRun = process.env.RUN_INTEGRATION === '1'
 
 // Lofi Girl 24/7 stream, for smoke-testing against a real running live. Fixed videoId, so replace it if the stream ends.
-const LIVE_VIDEO_ID = 'jfKfPfyJRdk'
+const LIVE_VIDEO_ID = 'rFZHOHl-L8A'
 
 let outDir: string | undefined
 
