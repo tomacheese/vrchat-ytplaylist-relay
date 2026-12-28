@@ -102,6 +102,11 @@ export async function withResolveSlot<T>(
   }
 }
 
+/** Whether a resolution of `videoId` is still waiting for a slot. */
+export function isResolveQueued(videoId: string): boolean {
+  return waiting.some((waiter) => waiter.videoId === videoId)
+}
+
 /** Moves a waiting background resolution of `videoId` to the foreground, for a viewer who joined it. */
 export function promoteResolve(videoId: string): void {
   for (const waiter of waiting) {

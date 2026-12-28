@@ -766,10 +766,9 @@ process.stdout.write('{}')
     trackProgress: true,
   })
 
-  assert.deepEqual(getResolveProgress('abcdefghijk'), {
-    cookies: true,
-    stage: 'auth',
-  })
+  const { cookies, stage, firstAttemptMs } = getResolveProgress('abcdefghijk')
+  assert.deepEqual({ cookies, stage }, { cookies: true, stage: 'auth' })
+  assert.equal(typeof firstAttemptMs, 'number')
   const fields = warn.mock.calls[0][2] as { error: YtdlpError }
   assert.equal(
     fields.error.stderr,

@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test, vi } from 'vitest'
 import { characterWidths } from '../src/font-width'
-import { drawArt } from '../src/placeholder-art'
 import { logger } from '../src/logger'
 import {
-  artFilter,
-  noticeFilter,
-  screenDetail,
+  buildScreen,
+  formatDuration,
+  formatLength,
   screenTitle,
-  sessionFilter,
-  STEPS,
-  TITLE_WIDTH,
+  STAGE_LABELS,
 } from '../src/placeholder-screen'
+import type { ScreenModel } from '../src/placeholder-screen'
 import {
   clearResolveProgress,
   finishResolveAttempt,
@@ -60,94 +58,6 @@ test('a cookie attempt also checks authentication and solves the signature, neve
   )
 })
 
-test('the line under the steps names the running stage and marks the cookie retry', () => {
-  assert.deepEqual(
-    screenDetail({
-      progress: { cookies: false, stage: 'playerInfo' },
-      phase: 'resolving',
-    }),
-    { detail: '映像を取得しています（再生情報を取得中）', note: null }
-  )
-  assert.deepEqual(
-    screenDetail({
-      progress: { cookies: true, stage: 'signature' },
-      phase: 'resolving',
-    }),
-    {
-      detail: '映像を取得しています（署名を解決中）',
-      note: '2回目の取得・認証あり',
-    }
-  )
-  assert.equal(
-    screenDetail({
-      progress: { cookies: false, stage: 'format' },
-      phase: 'preparing',
-    }).detail,
-    '再生の準備をしています'
-  )
-})
-
-test('the step states follow the phase', () => {
-  assert.deepEqual(STEPS, {
-    checking: ['running', 'waiting', 'waiting'],
-    resolving: ['done', 'running', 'waiting'],
-    preparing: ['done', 'done', 'running'],
-    ready: ['done', 'done', 'done'],
-  })
-})
-
-test('the art is a 1280x720 gradient, with the step circles only when asked', () => {
-  const header = 'P6\n1280 720\n255\n'
-  const pixel = (image: Buffer, x: number, y: number): number[] => [
-    ...image.subarray(
-      header.length + (y * 1280 + x) * 3,
-      header.length + (y * 1280 + x) * 3 + 3
-    ),
-  ]
-  const plain = drawArt(null)
-  assert.equal(plain.length, header.length + 1280 * 720 * 3)
-  assert.deepEqual(pixel(plain, 0, 0), [13, 17, 23])
-  assert.deepEqual(pixel(plain, 0, 719), [22, 28, 36])
-
-  const steps = drawArt(STEPS.resolving)
-  assert.deepEqual(pixel(steps, 418, 356), [63, 185, 80])
-  assert.deepEqual(pixel(steps, 535, 356), [88, 166, 255])
-  assert.deepEqual(pixel(steps, 640, 356), [88, 166, 255])
-  assert.deepEqual(pixel(steps, 745, 356), [48, 54, 61])
-  assert.deepEqual(pixel(steps, 850, 356), pixel(plain, 850, 356))
-})
-
-/** Full-width 27 px, half-width 15 px, like the real font at the title size. */
-const width = (character: string): number => (character <= '~' ? 15 : 27)
-const lineWidth = (line: string): number => {
-  let sum = 0
-  for (const character of line) sum += width(character)
-  return sum
-}
-
-test('screenTitle keeps one line and every title that fits', () => {
-  assert.equal(screenTitle(' a\nb ', width), 'a b')
-  assert.equal(screenTitle('a'.repeat(73), width), 'a'.repeat(73))
-  assert.equal(screenTitle('あ'.repeat(40), width), 'あ'.repeat(40))
-})
-
-test('screenTitle cuts a long title later than 34 characters and within the width', () => {
-  for (const title of [
-    'a'.repeat(200),
-    'あ'.repeat(200),
-    'Mix 混在 '.repeat(30),
-    '😀'.repeat(200),
-  ]) {
-    const line = screenTitle(title, width)
-    assert.ok(line.endsWith('…'))
-    // eslint-disable-next-line unicorn/prefer-spread
-    assert.ok(Array.from(line).length > 34)
-    assert.ok(lineWidth(line) <= TITLE_WIDTH)
-    // One more character would not have fitted.
-    assert.ok(lineWidth(line) > TITLE_WIDTH - 27)
-  }
-})
-
 test('characterWidths reads advances through the character map of a font', () => {
   const font = Buffer.alloc(200)
   const tables = [
@@ -179,21 +89,127 @@ test('characterWidths reads advances through the character map of a font', () =>
   assert.equal(widths('B'), 27)
 })
 
-test('the version appears once: in the art, and not in the per-segment text', () => {
-  const version = /vrchat-ytplaylist-relay v[\d.]+/g
-  const footers = ([null, 'resolving', 'preparing', 'ready'] as const).map(
-    (phase) => {
-      const art = artFilter(phase)
-      assert.equal(art.match(version)?.length, 1)
-      return art.split(',').at(-1)
-    }
+/** Full-width 27 px, half-width 15 px. */
+const width = (character: string): number => (character <= '~' ? 15 : 27)
+
+test('screenTitle wraps at the width and cuts the last line', () => {
+  assert.equal(screenTitle(' a\nb ', width), 'a b')
+  assert.equal(
+    screenTitle('a'.repeat(30), width, 150, 3),
+    ['a'.repeat(10), 'a'.repeat(10), 'a'.repeat(10)].join('\n')
   )
-  assert.equal(new Set(footers).size, 1)
-  const perSegment = sessionFilter(
-    { progress: { cookies: false, stage: 'connect' }, phase: 'resolving' },
-    0
+  assert.equal(
+    screenTitle('a'.repeat(31), width, 150, 3),
+    `${'a'.repeat(10)}\n${'a'.repeat(10)}\n${'a'.repeat(8)}…`
   )
-  assert.equal(perSegment.match(version), null)
+  assert.equal(screenTitle('', width), '')
+})
+
+test('screenTitle does not split a Latin word', () => {
+  assert.equal(
+    screenTitle('never gonna give', width, 150, 3),
+    'never\ngonna give'
+  )
+  assert.equal(screenTitle('abcdefghij klm', width, 150, 3), 'abcdefghij\nklm')
+  assert.equal(screenTitle('あいうえお abc', width, 150, 3), 'あいうえお\nabc')
+})
+
+test('screenTitle does not start a line with closing punctuation', () => {
+  assert.equal(
+    screenTitle('あ'.repeat(5) + '】い', width, 135, 3),
+    'ああああ\nあ】い'
+  )
+})
+
+test('durations and lengths', () => {
+  assert.equal(formatDuration(4075), '4.1秒')
+  assert.equal(formatDuration(9960), '10秒')
+  assert.equal(formatLength(754), '12:34')
+  assert.equal(formatLength(3661), '1:01:01')
+})
+
+const model: ScreenModel = {
+  videoId: ID,
+  title: "it's %{evil}:text=x",
+  channel: 'channel',
+  lengthSeconds: 1631,
+  stages: [
+    { state: 'done', durationMs: 300 },
+    { state: 'done', durationMs: 4075 },
+    { state: 'running', estimateMs: 12_000 },
+    { state: 'waiting', estimateMs: 4000 },
+    { state: 'running', estimateMs: 1000, exceeded: true },
+    { state: 'waiting' },
+    { state: 'waiting' },
+  ],
+  status: { kind: 'retry', firstAttemptMs: 13_247, resolved: false },
+  expected: '13:19:42 JST',
+  notice: null,
+}
+
+test('the screen shows stage colors, durations, estimates and the retry line', () => {
+  const { filter, textFiles } = buildScreen(model)
+  assert.ok(filter.includes('drawbox=x=64:y=560:w=200:h=14:color=0x3FB950'))
+  assert.ok(filter.includes('drawbox=x=420:y=554:w=144:h=26:color=0xFF9F1C'))
+  assert.ok(filter.includes('drawbox=x=568:y=560:w=144:h=14:color=0x3A3A3A'))
+  for (const text of [
+    ...STAGE_LABELS,
+    '4.1秒',
+    '約12秒',
+    '超過',
+    '1回目の取得は13秒で失敗。認証ありで再試行しています',
+    String.raw`13\:19\:42 JST`,
+    String.raw`27\:11`,
+  ]) {
+    assert.ok(filter.includes(`'${text}'`), text)
+  }
+  assert.deepEqual(textFiles, {
+    'title.txt': "it's %{evil}:text=x",
+    'channel.txt': 'channel',
+  })
+  assert.ok(!filter.includes('evil'))
+  // A Playlist row has its own place, so the rows below it do not move.
+  assert.ok(
+    filter.includes("text='動画 ID':fontsize=22:fontcolor=0x8A8A8A:x=824")
+  )
+  assert.ok(filter.includes("y=400-ascent:text='動画 ID'"))
+  assert.ok(!filter.includes('再生リスト'))
+})
+
+test('a resolved retry says so, and an odd video ID is left out', () => {
+  const { filter } = buildScreen({
+    ...model,
+    videoId: "x':evil",
+    status: { kind: 'retry', firstAttemptMs: 13_247, resolved: true },
+  })
+  assert.ok(filter.includes('1回目の取得は13秒で失敗。2回目で取得しました'))
+  assert.ok(!filter.includes('evil'))
+})
+
+test('the queue line, the thumbnail and the unknown title', () => {
+  const screen = buildScreen({
+    ...model,
+    title: '',
+    channel: '',
+    status: { kind: 'queued' },
+    thumbnail: 'hq',
+  })
+  assert.ok(screen.filter.includes('順番を待っています'))
+  assert.ok(screen.filter.includes('[0:v]crop=iw:iw*9/16,scale=720:405'))
+  assert.deepEqual(screen.textFiles, {})
+})
+
+test('a notice replaces the progress row and the expected start', () => {
+  const notice = (kind: boolean | 'failure'): string =>
+    buildScreen({ ...model, notice: kind }).filter
+  assert.ok(notice(false).includes('接続し直すと視聴できます'))
+  assert.ok(notice(true).includes('自動で切り替わります'))
+  assert.ok(
+    notice('failure').includes('読み込みに失敗しました。再生方法を切り替えます')
+  )
+  assert.ok(!notice(true).includes('再生開始見込'))
+  assert.ok(!notice(true).includes('接続:'))
+  assert.ok(notice(true).includes('動画 ID'))
 })
 
 test('a finished attempt is logged with the time spent in each stage', () => {
@@ -215,30 +231,4 @@ test('a finished attempt is logged with the time spent in each stage', () => {
   })
   vi.useRealTimers()
   info.mockRestore()
-})
-
-test('while the video is being checked the line says so', () => {
-  assert.equal(
-    screenDetail({
-      progress: { cookies: false, stage: 'playerInfo' },
-      phase: 'checking',
-    }).detail,
-    '動画を確認しています'
-  )
-})
-
-test('asks to reconnect only when the player will not switch by itself', () => {
-  assert.ok(noticeFilter(false).includes('接続し直すと視聴できます'))
-  assert.ok(noticeFilter(true).includes('自動で切り替わります'))
-  assert.ok(!noticeFilter(true).includes('接続し直す'))
-})
-
-test('the failure notice announces the switch to YouTube', () => {
-  const filter = noticeFilter('failure')
-  assert.ok(filter.includes('読み込みに失敗しました。再生方法を切り替えます'))
-  assert.ok(
-    filter.includes(
-      '自動で YouTube の再生に切り替わります。そのままお待ちください'
-    )
-  )
 })

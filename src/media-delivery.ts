@@ -18,6 +18,7 @@ import {
   isSessionAwaited,
   recentlyFailed,
 } from './placeholder'
+import type { TrackRef } from './placeholder-info'
 import { ResolveAbandonedError } from './resolve-queue'
 
 /**
@@ -27,6 +28,8 @@ import { ResolveAbandonedError } from './resolve-queue'
  * In that case `resolveAndServe` responds 404 (`{ error: 'unknown playlistId' }`).
  */
 export interface LiveProxyTarget {
+  /** The Playlist slot the request came through, shown on the placeholder. */
+  track?: TrackRef
   buildRedirectPath: (playlistFileName: string) => string | null
 }
 
@@ -57,6 +60,7 @@ export function resolveVideoInfoFor(
     ytdlpPath: config.ytdlpPath,
     potBaseUrl: config.ytdlpPotBaseUrl,
     trackProgress: config.placeholderPlaylist && config.vodDelivery === 'relay',
+    statsDir: config.dataDir,
     cookiesFile: config.ytdlpCookiesFile,
     cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
     timeoutMs: config.ytdlpTimeoutMs,
@@ -341,14 +345,18 @@ export function resolveAndServe(
       )
       // null: already answered with a placeholder session.
       const pending: Promise<ResolvedVideoInfo | null> = placeholder
-        ? choosePlaceholder(config, videoId, clientIp, resolution).then(
-            (id) => {
-              if (id === null) return resolution
-              sessionId = id
-              redirectToSession(res, id)
-              return null
-            }
-          )
+        ? choosePlaceholder(
+            config,
+            videoId,
+            clientIp,
+            resolution,
+            liveProxyTarget.track
+          ).then((id) => {
+            if (id === null) return resolution
+            sessionId = id
+            redirectToSession(res, id)
+            return null
+          })
         : resolution
 
       pending

@@ -30,6 +30,7 @@ import {
   startResolveAttempt,
 } from '../src/resolve-progress'
 import { checkVod } from '../src/vod-check'
+import { collectInfo } from '../src/placeholder-info'
 import { getVodRelayDurations } from '../src/vod-relay'
 
 vi.mock('node:child_process', async (importOriginal) => ({
@@ -44,6 +45,8 @@ vi.mock('../src/live-resolve', () => ({
 }))
 vi.mock('../src/media-cache', () => ({ triggerBackgroundDownload: vi.fn() }))
 vi.mock('../src/vod-check', () => ({ checkVod: vi.fn() }))
+// Fetches from YouTube.
+vi.mock('../src/placeholder-info', () => ({ collectInfo: vi.fn() }))
 // Measuring needs the font, which is only installed in the image.
 vi.mock('../src/placeholder-screen', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/placeholder-screen')>()),
@@ -57,6 +60,7 @@ vi.mock('../src/vod-relay', async (importOriginal) => ({
 const liveRelayOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-ph-'))
 const config = loadConfig({
   configPath: '/nonexistent/playlists.json',
+  dataDir: liveRelayOutDir,
   liveRelayOutDir,
   liveRelayIdleTtlMs: 0,
 })
@@ -94,8 +98,9 @@ beforeEach(async () => {
   vi.mocked(spawn).mockImplementation(() => new ChildProcess())
   vi.useFakeTimers()
   resetPlaceholderForTests(true)
-  vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
+  vi.mocked(checkVod).mockResolvedValue({ verdict: 'vod', title: 'A title' })
   vi.mocked(hasFreshResolution).mockReturnValue(false)
+  vi.mocked(collectInfo).mockImplementation(() => ({ title: 'A title' }))
   vi.mocked(ensureLiveRelay).mockResolvedValue({
     outDir: '',
     playlistFileName: 'live.m3u8',
@@ -236,13 +241,13 @@ describe('which requests get a session', () => {
     vi.mocked(hasFreshResolution).mockReturnValue(true)
     assert.equal(await choosePlaceholder(config, 'v', 'a', pending), null)
     vi.mocked(hasFreshResolution).mockReturnValue(false)
-    vi.mocked(checkVod).mockResolvedValue('live')
+    vi.mocked(checkVod).mockResolvedValue({ verdict: 'live' })
     assert.equal(await choosePlaceholder(config, 'v', 'a', pending), null)
   })
 
   test('none when the resolution settles before the check', async () => {
     vi.mocked(checkVod).mockReturnValue(
-      new Promise((resolve) => setTimeout(resolve, 100, { title: '' }))
+      new Promise((resolve) => setTimeout(resolve, 100, { verdict: 'vod' }))
     )
     for (const resolution of [
       Promise.resolve(muxed),
@@ -403,7 +408,7 @@ describe('a video check slower than 1 s', () => {
   test('keeps the session when the check confirms a VOD', async () => {
     const check = slowCheck()
     const id = await provisional()
-    check.resolve({ title: 'A title' })
+    check.resolve({ verdict: 'vod', title: 'A title' })
     await vi.advanceTimersByTimeAsync(0)
     assert.ok(!playlist(id).includes('ENDLIST'))
     assert.equal(await request('b'), id)
@@ -413,7 +418,7 @@ describe('a video check slower than 1 s', () => {
     const check = slowCheck()
     const id = await provisional()
     const before = count(playlist(id))
-    check.resolve('live')
+    check.resolve({ verdict: 'live' })
     await vi.advanceTimersByTimeAsync(0)
 
     const ending = playlist(id)
@@ -421,12 +426,13 @@ describe('a video check slower than 1 s', () => {
     assert.ok(!ending.includes('ENDLIST'))
     // The inert ffmpeg never finishes, so only the command is inspected.
     void sessionSegment(config, id, before)
-    await vi.advanceTimersByTimeAsync(0)
+    // The session's own notice never renders, so the generic one is used.
+    await vi.advanceTimersByTimeAsync(1500)
     const { spawn } = await import('node:child_process')
     const inputs = (vi.mocked(spawn).mock.calls.at(-1)?.[1] ?? []) as string[]
     assert.ok(inputs.some((a) => a.endsWith('notice.ts')))
 
-    await vi.advanceTimersByTimeAsync(17_999)
+    await vi.advanceTimersByTimeAsync(16_499)
     assert.equal(playlist(id), ending)
     await vi.advanceTimersByTimeAsync(1)
     assert.deepEqual(sessionPlaylist(config, id, 'a'), { redirectTo: null })
@@ -435,14 +441,14 @@ describe('a video check slower than 1 s', () => {
   test('sends the next request after the error straight to the normal flow', async () => {
     const check = slowCheck()
     const id = await provisional()
-    check.resolve('live')
+    check.resolve({ verdict: 'live' })
     await vi.advanceTimersByTimeAsync(18_000)
     // Still on the session until it has been given the error.
     assert.equal(capturedSession(config, ID, 'a'), id)
     assert.deepEqual(sessionPlaylist(config, id, 'a'), { redirectTo: null })
     assert.equal(capturedSession(config, ID, 'a'), null)
     assert.equal(recentlyFailed(config, ID), false)
-    vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
+    vi.mocked(checkVod).mockResolvedValue({ verdict: 'vod', title: 'A title' })
     assert.equal(await request('a'), null)
   })
 
@@ -450,7 +456,7 @@ describe('a video check slower than 1 s', () => {
     config.liveDelivery = 'relay'
     const check = slowCheck()
     const id = await provisional()
-    check.resolve('live')
+    check.resolve({ verdict: 'live' })
     await vi.advanceTimersByTimeAsync(18_000)
     assert.deepEqual(sessionPlaylist(config, id, 'a'), {
       redirectTo: `/video/${ID}`,
@@ -512,8 +518,39 @@ describe('a video check slower than 1 s', () => {
     }
   )
 
+  test.each([
+    ['fails', null],
+    ['cannot tell', { verdict: null }],
+  ])('ends the check stage when the check %s', async (_name, answer) => {
+    const { spawn } = await import('node:child_process')
+    vi.mocked(checkVod).mockResolvedValue(answer)
+    await create(ID)
+    const filter = (vi.mocked(spawn).mock.calls.at(-1)?.[1] as string[]).join(
+      ' '
+    )
+    // The check is done (green) and the first resolve stage runs.
+    assert.ok(filter.includes('x=64:y=560:w=200:h=14:color=0x3FB950'))
+    assert.ok(filter.includes('x=272:y=554:w=144:h=26:color=0xFF9F1C'))
+  })
+
+  test('a failed session keeps the stages it ended with', async () => {
+    const { spawn } = await import('node:child_process')
+    startResolveAttempt(ID, false)
+    const resolution = deferred()
+    const id = await create(ID, 'a', resolution.promise)
+    resolution.reject(new Error('yt-dlp failed'))
+    await vi.advanceTimersByTimeAsync(0)
+    // A later attempt of the same video.
+    startResolveAttempt(ID, true)
+    observeResolveLine(ID, '[youtube] x: Downloading player API JSON')
+    void sessionSegment(config, id, 0)
+    await vi.advanceTimersByTimeAsync(1500)
+    const commands = vi.mocked(spawn).mock.calls.map((c) => c[1].join(' '))
+    assert.ok(!commands.join(' ').includes('認証ありで再試行'))
+  })
+
   test('gives no session when a quick answer says live', async () => {
-    vi.mocked(checkVod).mockResolvedValue('live')
+    vi.mocked(checkVod).mockResolvedValue({ verdict: 'live' })
     assert.equal(await request('a'), null)
   })
 
@@ -616,37 +653,36 @@ describe('which segment is served', () => {
     vi.useFakeTimers({ toFake: ['Date'] })
   })
 
-  test('encodes one picture per state and elapsed step, and only remuxes per segment', async () => {
+  test('encodes a new picture only when what it shows changes, and only remuxes per segment', async () => {
     const ffmpeg = await fakeFfmpeg()
+    startResolveAttempt('abcdefghijk', false)
     const id = await create()
     await settleRenders()
-    vi.setSystemTime(Date.now() + 8000)
+    vi.setSystemTime(Date.now() + 30_000)
 
     assert.equal(await serve(id, 0), 'seg0.ts')
-    assert.equal(await serve(id, 4), 'seg4.ts')
-    assert.equal(ffmpeg.encodes().length, 1)
     assert.equal(await serve(id, 5), 'seg5.ts')
-    assert.equal(ffmpeg.encodes().length, 2)
-    assert.equal(ffmpeg.remuxes().length, 3)
-    assert.equal(after(ffmpeg.remuxes()[1], '-itsoffset'), '9.400')
+    assert.equal(ffmpeg.encodes().length, 1)
+    assert.equal(after(ffmpeg.remuxes()[1], '-itsoffset'), '11.400')
 
-    startResolveAttempt('abcdefghijk', true)
     observeResolveLine(
       'abcdefghijk',
       '[youtube] x: Downloading player API JSON'
     )
     await serve(id, 6)
-    const text = ffmpeg.encodes()[2].join(' ')
-    assert.ok(text.includes('認証を確認中'))
-    assert.ok(text.includes('2回目の取得・認証あり'))
-    assert.ok(text.includes('経過時間 0\\:10'))
+    assert.equal(ffmpeg.encodes().length, 2)
   })
 
   test('retries a failed picture and shows the previous one meanwhile', async () => {
     const ffmpeg = await fakeFfmpeg()
+    startResolveAttempt('abcdefghijk', false)
     const id = await create()
     await settleRenders()
     vi.setSystemTime(Date.now() + 8000)
+    observeResolveLine(
+      'abcdefghijk',
+      '[youtube] x: Downloading player API JSON'
+    )
 
     ffmpeg.codes.push(1)
     assert.equal(await serve(id, 5), 'seg5.ts')
@@ -660,6 +696,44 @@ describe('which segment is served', () => {
     )
   })
 
+  test('a picture that finishes late does not replace a newer one as the fallback', async () => {
+    const { ChildProcess, spawn } = await import('node:child_process')
+    const held: (() => void)[] = []
+    vi.mocked(spawn).mockImplementation((_command, args, options) => {
+      const child = new ChildProcess()
+      const out = (args as string[]).at(-1) ?? ''
+      const finish = (): void => {
+        fs.writeFileSync(path.join(String(options.cwd), out), 'rendered')
+        child.emit('close', 0)
+      }
+      // Remuxes finish at once; pictures when the test says so.
+      if ((args as string[]).includes('libx264')) held.push(finish)
+      else setImmediate(finish)
+      return child
+    })
+    const stage = (name: string): void => {
+      observeResolveLine('abcdefghijk', `[youtube] x: Downloading ${name}`)
+    }
+    startResolveAttempt('abcdefghijk', false)
+    const id = await create()
+    stage('player API JSON')
+    const second = serve(id, 0)
+    held[1]()
+    await second
+    held[0]()
+    await settleRenders()
+    stage('m3u8 information')
+    await serve(id, 1)
+
+    const inputs = vi
+      .mocked(spawn)
+      .mock.calls.map((c) => c[1] as string[])
+      .filter((a) => a.includes('-itsoffset'))
+      .map((a) => after(a, '-i'))
+    assert.equal(inputs.length, 2)
+    assert.equal(inputs[1], inputs[0])
+  })
+
   test('serves the common segment without remembering it until a picture exists', async () => {
     const ffmpeg = await fakeFfmpeg()
     ffmpeg.codes.push(1, 1)
@@ -670,7 +744,7 @@ describe('which segment is served', () => {
     assert.equal(await serve(id, 0), 'seg0.ts')
   })
 
-  test('builds the segments after the progress of a failed session from the failure notice', async () => {
+  test('builds the segments after the progress of a failed session from its own failure notice', async () => {
     const ffmpeg = await fakeFfmpeg()
     const resolution = deferred()
     const id = await choosePlaceholder(
@@ -688,9 +762,13 @@ describe('which segment is served', () => {
     resolution.reject(new Error('yt-dlp failed'))
     await settleRenders()
     await serve(id, 3)
-    assert.equal(
-      path.basename(after(ffmpeg.remuxes()[0], '-i')),
-      'notice-failure.ts'
+    assert.ok(
+      path.basename(after(ffmpeg.remuxes()[0], '-i')).startsWith('clip-')
+    )
+    assert.ok(
+      ffmpeg
+        .encodes()
+        .some((args) => args.join(' ').includes('読み込みに失敗しました。'))
     )
   })
 
@@ -721,10 +799,12 @@ describe('placeholder media', () => {
     assert.equal(clips.length, 2)
     for (const clip of clips) {
       assert.ok(
-        value(clip, '-vf').endsWith(
+        value(clip, '-filter_complex').endsWith(
           ',scale=1920:1080,format=yuv420p,loop=loop=119:size=1:start=0,setpts=N/60/TB'
         )
       )
+      assert.equal(value(clip, '-threads'), '1')
+      assert.equal(value(clip, '-filter_complex_threads'), '1')
       assert.equal(value(clip, '-r'), '60')
       assert.equal(value(clip, '-frames:v'), '120')
     }
@@ -784,7 +864,7 @@ test('logs what the four playback measurements need', async () => {
 })
 
 test('at the session cap, a failed session makes room for a new video', async () => {
-  vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
+  vi.mocked(checkVod).mockResolvedValue({ verdict: 'vod', title: 'A title' })
   const first = deferred()
   const open_ = (videoId: string, resolution = deferred().promise) =>
     choosePlaceholder(config, videoId, 'a', resolution)
@@ -800,7 +880,7 @@ test('at the session cap, a failed session makes room for a new video', async ()
 })
 
 test('a session is awaited only while its player keeps fetching it', async () => {
-  vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
+  vi.mocked(checkVod).mockResolvedValue({ verdict: 'vod', title: 'A title' })
   const resolution = deferred()
   const id = await choosePlaceholder(
     config,
@@ -824,7 +904,7 @@ test('a session is awaited only while its player keeps fetching it', async () =>
 })
 
 test('gives no session while the resolution is held back, even after a failed one', async () => {
-  vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
+  vi.mocked(checkVod).mockResolvedValue({ verdict: 'vod', title: 'A title' })
   const resolution = deferred()
   const request = (next = deferred().promise): Promise<string | null> =>
     choosePlaceholder(config, 'abcdefghijk', 'a', next)
@@ -851,7 +931,7 @@ describe('failure disconnect', () => {
   }
 
   beforeEach(() => {
-    vi.mocked(checkVod).mockResolvedValue({ title: 'A title' })
+    vi.mocked(checkVod).mockResolvedValue({ verdict: 'vod', title: 'A title' })
   })
 
   test('keeps room for the notice until the pending limit', async () => {

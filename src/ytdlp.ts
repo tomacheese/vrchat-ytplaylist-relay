@@ -8,6 +8,7 @@ import {
   observeResolveLine,
   startResolveAttempt,
 } from './resolve-progress'
+import { recordResolve } from './resolve-stats'
 import type { YtdlpFlatEntry } from './types'
 import { probeVideoCodec } from './video-probe'
 
@@ -34,6 +35,8 @@ export interface RunYtdlpOptions {
    * cookie retry `timeoutMs` instead of `cookiesTimeoutMs`.
    */
   trackProgress?: boolean
+  /** Where a successful tracked attempt's stage durations are kept (`resolve-stats.ts`). */
+  statsDir?: string
   /**
    * Netscape cookies file. While it exists and is non-empty, a failed run is retried once with `--cookies`.
    */
@@ -383,7 +386,11 @@ async function runYtdlp(
     if (progressVideoId === undefined) return run
     try {
       const result = await run
-      finishResolveAttempt(progressVideoId, 'ok')
+      const done = finishResolveAttempt(progressVideoId, 'ok')
+      if (done && options.statsDir !== undefined) {
+        const group = done.cookies ? 'cookies' : 'anonymous'
+        recordResolve(options.statsDir, group, done.stageMs)
+      }
       return result
     } catch (error) {
       const timedOut = error instanceof YtdlpError && error.code === 'ETIMEDOUT'

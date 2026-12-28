@@ -20,6 +20,7 @@ function response(
 }
 
 const vod = response({ isLiveContent: false })
+const VOD = { verdict: 'vod', title: 'A title', lengthSeconds: 600 }
 
 function respond(body: unknown, status = 200): void {
   vi.stubGlobal(
@@ -56,7 +57,7 @@ test.each([
   ],
 ])('checkVod accepts %s', async (_name, body) => {
   respond(body)
-  assert.deepEqual(await checkVod('abcdefghijk'), { title: 'A title' })
+  assert.deepEqual(await checkVod('abcdefghijk'), VOD)
 })
 
 test.each([
@@ -82,7 +83,8 @@ test.each([
   ['missing playabilityStatus', { ...vod, playabilityStatus: undefined }],
 ])('checkVod rejects %s', async (_name, body) => {
   respond(body)
-  assert.equal(await checkVod('abcdefghijk'), null)
+  const result = await checkVod('abcdefghijk')
+  assert.equal(result?.verdict, null)
 })
 
 test.each([
@@ -100,7 +102,8 @@ test.each([
   ['a video flagged as live', response({ isLive: true })],
 ])('checkVod reports %s as live', async (_name, body) => {
   respond(body)
-  assert.equal(await checkVod('abcdefghijk'), 'live')
+  const result = await checkVod('abcdefghijk')
+  assert.equal(result?.verdict, 'live')
 })
 
 test('checkVod is false on an HTTP error or a failed request', async () => {
@@ -119,10 +122,7 @@ test('concurrent checks of one video share a request', async () => {
   vi.stubGlobal('fetch', fetch)
   const both = [checkVod('abcdefghijk'), checkVod('abcdefghijk')]
   pending.resolve(Response.json(vod))
-  assert.deepEqual(await Promise.all(both), [
-    { title: 'A title' },
-    { title: 'A title' },
-  ])
+  assert.deepEqual(await Promise.all(both), [VOD, VOD])
   assert.equal(fetch.mock.calls.length, 1)
 })
 
@@ -132,7 +132,7 @@ test('an answer is reused for 45 s and asked again afterwards', async () => {
   vi.stubGlobal('fetch', fetch)
   await checkVod('abcdefghijk')
   vi.setSystemTime(Date.now() + 44_999)
-  assert.deepEqual(await checkVod('abcdefghijk'), { title: 'A title' })
+  assert.deepEqual(await checkVod('abcdefghijk'), VOD)
   assert.equal(fetch.mock.calls.length, 1)
   vi.setSystemTime(Date.now() + 1)
   await checkVod('abcdefghijk')
@@ -143,7 +143,7 @@ test('a failed check is not remembered', async () => {
   respond(vod, 500)
   assert.equal(await checkVod('abcdefghijk'), null)
   respond(vod)
-  assert.deepEqual(await checkVod('abcdefghijk'), { title: 'A title' })
+  assert.deepEqual(await checkVod('abcdefghijk'), VOD)
 })
 
 test('gives up after 3 s and reports undetermined', async () => {
@@ -162,4 +162,14 @@ test('gives up after 3 s and reports undetermined', async () => {
   assert.equal(await checkVod('abcdefghijk'), null)
   const elapsed = performance.now() - startedAt
   assert.ok(elapsed >= 2990 && elapsed < 4000, String(elapsed))
+})
+
+test('the title, channel and length come back whatever the verdict', async () => {
+  respond(response({ author: 'A channel', isLive: true }))
+  assert.deepEqual(await checkVod('abcdefghijk'), {
+    verdict: 'live',
+    title: 'A title',
+    channel: 'A channel',
+    lengthSeconds: 600,
+  })
 })

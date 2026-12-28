@@ -17,8 +17,23 @@ export interface ResolveProgress {
   stage: ResolveStage
 }
 
+/** Everything known about the latest attempt. */
+export interface ResolveSnapshot extends ResolveProgress {
+  /** Epoch ms; null while there is no attempt. */
+  startedAt: number | null
+  /** Finished stages, in ms; the last one reached finishes with the attempt. */
+  durations: Partial<Record<ResolveStage, number>>
+  /** How long the attempt without cookies took; null unless this is the retry. */
+  firstAttemptMs: number | null
+  /** Epoch ms; null while running. */
+  endedAt: number | null
+}
+
 interface Attempt extends ResolveProgress {
   startedAt: number
+  startedAtEpoch: number
+  totalMs: number | null
+  firstAttemptMs: number | null
   /** When each observed stage began, in ms from the start of the attempt. */
   reachedMs: Partial<Record<ResolveStage, number>>
 }
@@ -27,29 +42,46 @@ interface Attempt extends ResolveProgress {
 const progress = new Map<string, Attempt>()
 
 export function startResolveAttempt(videoId: string, cookies: boolean): void {
+  const previous = progress.get(videoId)
   progress.set(videoId, {
     cookies,
     stage: 'connect',
     startedAt: performance.now(),
+    startedAtEpoch: Date.now(),
+    totalMs: null,
+    firstAttemptMs: cookies ? (previous?.totalMs ?? null) : null,
     reachedMs: { connect: 0 },
   })
 }
 
-/** Logs how long the attempt and each of its stages took; `last_stage` is where a failure stopped. */
-export function finishResolveAttempt(videoId: string, outcome: string): void {
-  const attempt = progress.get(videoId)
-  if (!attempt) return
-  const total = Math.round(performance.now() - attempt.startedAt)
+/** Durations of the reached stages; the last one only once `totalMs` is known. */
+function stageDurations(
+  { reachedMs }: Attempt,
+  totalMs: number | null
+): Partial<Record<ResolveStage, number>> {
   const reached = RESOLVE_STAGES.filter(
-    (stage) => attempt.reachedMs[stage] !== undefined
+    (stage) => reachedMs[stage] !== undefined
   )
-  const stageMs = Object.fromEntries(
-    reached.map((stage, i) => [
-      stage,
-      (attempt.reachedMs[reached[i + 1]] ?? total) -
-        (attempt.reachedMs[stage] ?? 0),
-    ])
+  return Object.fromEntries(
+    reached.flatMap((stage, i) => {
+      const end = reachedMs[reached[i + 1]] ?? totalMs
+      return end === null ? [] : [[stage, end - (reachedMs[stage] ?? 0)]]
+    })
   )
+}
+
+/** Logs how long the attempt and each of its stages took; `last_stage` is where a failure stopped. */
+export function finishResolveAttempt(
+  videoId: string,
+  outcome: string
+):
+  | { cookies: boolean; stageMs: Partial<Record<ResolveStage, number>> }
+  | undefined {
+  const attempt = progress.get(videoId)
+  if (!attempt) return undefined
+  const total = Math.round(performance.now() - attempt.startedAt)
+  attempt.totalMs = total
+  const stageMs = stageDurations(attempt, total)
   logger.info('ytdlp.resolve.attempt', 'yt-dlp resolve attempt finished', {
     video_id: videoId,
     attempt: attempt.cookies ? 2 : 1,
@@ -59,6 +91,7 @@ export function finishResolveAttempt(videoId: string, outcome: string): void {
     last_stage: attempt.stage,
     stage_ms: stageMs,
   })
+  return { cookies: attempt.cookies, stageMs }
 }
 
 /** The stage that a line of `yt-dlp -v` output announces, if any. */
@@ -96,11 +129,17 @@ export function observeResolveLine(videoId: string, line: string): void {
   current.reachedMs[stage] = Math.round(performance.now() - current.startedAt)
 }
 
-export function getResolveProgress(videoId: string): ResolveProgress {
+export function getResolveProgress(videoId: string): ResolveSnapshot {
   const attempt = progress.get(videoId)
+  const totalMs = attempt?.totalMs ?? null
   return {
     cookies: attempt?.cookies ?? false,
     stage: attempt?.stage ?? 'connect',
+    startedAt: attempt?.startedAtEpoch ?? null,
+    durations: attempt ? stageDurations(attempt, totalMs) : {},
+    firstAttemptMs: attempt?.firstAttemptMs ?? null,
+    endedAt:
+      attempt && totalMs !== null ? attempt.startedAtEpoch + totalMs : null,
   }
 }
 
