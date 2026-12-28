@@ -8,7 +8,7 @@
 ARG DENO_VERSION=2.9.10
 FROM denoland/deno:bin-${DENO_VERSION} AS deno
 
-FROM ghcr.io/pnpm/pnpm:12.24.0 AS pnpm
+FROM ghcr.io/pnpm/pnpm:12.31.0 AS pnpm
 
 FROM node:26-bookworm-slim AS build
 
