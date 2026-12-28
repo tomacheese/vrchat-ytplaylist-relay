@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { PLAYLIST_ID_PATTERN, isPlaylistAllowed } from '../config'
 import type { AppConfig } from '../config'
 import { isVideoUnplayable } from '../live-resolve'
-import { resolveAndServe } from '../media-delivery'
+import { resolveAndServe, resolveVideoInfoFor } from '../media-delivery'
 import { getManifestForClient, resolveVideoIdForPosition } from '../refresh'
 import type { ManifestTrack } from '../types'
 
@@ -11,12 +11,16 @@ const POSITION_PATTERN = /^(\d+)(?:\.mp4)?$/
 const UNKNOWN_DURATION_HOLD_MS = 10 * 60_000
 /** How long after a new pick a request for the previous one still counts as left over from it. */
 const LEFTOVER_REQUEST_MS = 30_000
+/** Lets the current track's own requests arrive first, and costs nothing for a quickly skipped pick. */
+const PREFETCH_DELAY_MS = 30_000
 
 interface Pick {
   position: number
   pickedAt: number
   until: number
   previous?: number
+  /** Drawn ahead, so that it is already resolved when it starts. */
+  next?: number
 }
 
 async function isUnplayable(
@@ -26,6 +30,31 @@ async function isUnplayable(
 ): Promise<boolean> {
   const resolved = await resolveVideoIdForPosition(config, playlistId, position)
   return 'videoId' in resolved && isVideoUnplayable(resolved.videoId)
+}
+
+function randomTrack(tracks: ManifestTrack[]): ManifestTrack {
+  return tracks[Math.floor(Math.random() * tracks.length)]
+}
+
+/** Draws the track after `pick` and resolves it at background priority. */
+function prefetchNext(
+  config: AppConfig,
+  picks: Map<string, Pick>,
+  playlistId: string,
+  tracks: ManifestTrack[],
+  pick: Pick
+): void {
+  const isCurrent = (): boolean => picks.get(playlistId) === pick
+  if (!isCurrent()) return
+  pick.next = randomTrack(tracks).position
+  resolveVideoIdForPosition(config, playlistId, pick.next)
+    .then(async (resolved) => {
+      if ('videoId' in resolved) {
+        await resolveVideoInfoFor(config, resolved.videoId, isCurrent, true)
+      }
+    })
+    // The viewer's own request reports the failure.
+    .catch(() => undefined)
 }
 
 /**
@@ -41,6 +70,9 @@ async function pickTrack(
 ): Promise<number> {
   const seen = picks.get(playlistId)
   const gone = seen && (await isUnplayable(config, playlistId, seen.position))
+  const nextGone =
+    seen?.next !== undefined &&
+    (await isUnplayable(config, playlistId, seen.next))
   // Another request may have replaced it while this one waited.
   const pick = picks.get(playlistId)
   if (
@@ -51,14 +83,24 @@ async function pickTrack(
   ) {
     return pick.position
   }
-  const { position, duration } =
-    tracks[Math.floor(Math.random() * tracks.length)]
-  picks.set(playlistId, {
+  const ahead =
+    nextGone && pick === seen
+      ? undefined
+      : tracks.find((track) => track.position === pick?.next)
+  const { position, duration } = ahead ?? randomTrack(tracks)
+  const drawn: Pick = {
     position,
     previous: pick?.position,
     pickedAt: Date.now(),
     until: Date.now() + (duration ? duration * 1000 : UNKNOWN_DURATION_HOLD_MS),
-  })
+  }
+  picks.set(playlistId, drawn)
+  // With both on "redirect" nothing is ever resolved.
+  if (config.vodDelivery !== 'redirect' || config.liveDelivery !== 'redirect') {
+    setTimeout(() => {
+      prefetchNext(config, picks, playlistId, tracks, drawn)
+    }, PREFETCH_DELAY_MS).unref()
+  }
   return position
 }
 
