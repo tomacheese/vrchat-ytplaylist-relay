@@ -627,7 +627,10 @@ if (args.includes('--flat-playlist')) {
       })
       await refreshPlaylist(config, playlistId)
       const deadline = Date.now() + 2000
-      while (!fs.existsSync(callsPath) && Date.now() < deadline) {
+      while (
+        (!fs.existsSync(callsPath) || fs.statSync(callsPath).size === 0) &&
+        Date.now() < deadline
+      ) {
         await new Promise((resolve) => setTimeout(resolve, 20))
       }
       return fs

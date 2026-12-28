@@ -738,7 +738,7 @@ function screenModel(
   const { outcome, info, resolvedAt, preparing, checking } = session
   const at = outcome?.at ?? Date.now()
   const ready = outcome !== null && outcome.lines !== null
-  const failed = outcome !== null && outcome.lines === null
+  const failed = outcome?.lines === null
   const queued =
     outcome === null && !preparing && isResolveQueued(session.videoId)
   session.queued ||= queued
