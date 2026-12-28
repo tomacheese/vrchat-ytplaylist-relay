@@ -5,7 +5,11 @@ import path from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, test, vi } from 'vitest'
 import { loadConfig } from '../src/config'
 import { ensureLiveRelay } from '../src/live-relay'
-import { hasFreshResolution, isResolutionHeld } from '../src/live-resolve'
+import {
+  dropResolution,
+  hasFreshResolution,
+  isResolutionHeld,
+} from '../src/live-resolve'
 import type { ResolvedVideoInfo } from '../src/live-resolve'
 import { ResolveAbandonedError } from '../src/resolve-queue'
 import { triggerBackgroundDownload } from '../src/media-cache'
@@ -34,6 +38,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
 }))
 vi.mock('../src/live-relay', () => ({ ensureLiveRelay: vi.fn() }))
 vi.mock('../src/live-resolve', () => ({
+  dropResolution: vi.fn(),
   hasFreshResolution: vi.fn(),
   isResolutionHeld: vi.fn(),
 }))
@@ -171,6 +176,22 @@ describe('session states', () => {
     const text = playlist(id)
     assert.ok(text.endsWith('seg2.ts\n#EXT-X-ENDLIST\n'))
   })
+
+  test.each([
+    [403, [['abcdefghijk']]],
+    [500, []],
+  ])(
+    'a playlist fetch answered %i drops the resolution only for a 4xx',
+    async (status, calls) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => Promise.resolve(new Response('', { status })))
+      )
+      await create('abcdefghijk', 'a', Promise.resolve(single))
+      await vi.advanceTimersByTimeAsync(0)
+      assert.deepEqual(vi.mocked(dropResolution).mock.calls, calls)
+    }
+  )
 
   test('ends on EXT-X-MAP and on a rejected resolution', async () => {
     vi.stubGlobal(

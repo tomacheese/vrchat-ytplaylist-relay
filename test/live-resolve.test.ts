@@ -6,6 +6,8 @@ import path from 'node:path'
 import { afterEach, test, vi } from 'vitest'
 import {
   clearResolveCache,
+  dropResolution,
+  hasFreshResolution,
   isVideoUnplayable,
   resolveVideoInfo,
 } from '../src/live-resolve'
@@ -662,4 +664,57 @@ test('resolveVideoInfo picks and caches the DASH streams of a VOD without HLS', 
     audioUrl: 'https://g.example/original',
   })
   assert.equal(readAttemptCount(countPath), 1)
+})
+
+test('a VOD resolution outlives the live TTL until it is dropped, a live one does not', async () => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yrp-live-resolve-test-'))
+  const vod = makeFakeYtdlp(tmpDir, {
+    json: { is_live: false, formats: HLS_FORMATS },
+  })
+  const live = makeFakeYtdlp(tmpDir, {
+    json: { is_live: true, formats: HLS_FORMATS },
+  })
+  const options = {
+    timeoutMs: 5000,
+    cacheTtlMs: 1000,
+    vodCacheTtlMs: 1_000_000,
+    maxConcurrent: 3,
+  }
+  const resolveBoth = async () => {
+    await resolveVideoInfo('vodVideo001', {
+      ...options,
+      ytdlpPath: vod.scriptPath,
+    })
+    await resolveVideoInfo('liveVideo01', {
+      ...options,
+      ytdlpPath: live.scriptPath,
+    })
+  }
+  const startedAt = Date.now()
+  vi.useFakeTimers({ toFake: ['Date'], now: startedAt })
+  try {
+    await resolveBoth()
+    vi.setSystemTime(startedAt + 5000)
+    assert.equal(hasFreshResolution('vodVideo001', 1000, 1_000_000), true)
+    assert.equal(hasFreshResolution('liveVideo01', 1000, 1_000_000), false)
+    await resolveBoth()
+    assert.equal(readAttemptCount(vod.countPath), 1)
+    assert.equal(readAttemptCount(live.countPath), 2)
+
+    // Too young to be dropped.
+    dropResolution('vodVideo001')
+    await resolveBoth()
+    assert.equal(readAttemptCount(vod.countPath), 1)
+
+    vi.setSystemTime(startedAt + 300_000)
+    dropResolution('vodVideo001')
+    await resolveBoth()
+    assert.equal(readAttemptCount(vod.countPath), 2)
+
+    vi.setSystemTime(startedAt + 2_000_000)
+    await resolveBoth()
+    assert.equal(readAttemptCount(vod.countPath), 3)
+  } finally {
+    vi.useRealTimers()
+  }
 })

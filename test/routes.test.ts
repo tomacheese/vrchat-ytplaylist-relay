@@ -100,6 +100,7 @@ const config: AppConfig = {
   // Use a long TTL and seed the memory cache directly with primeManifestCacheForTests(), so a real yt-dlp
   // is never launched via GET /manifest.json during tests.
   manifestCacheTtlMs: 60_000,
+  vodResolveCacheTtlMs: 60_000,
   manifestRetryDelayMs: 30_000,
   vodDelivery: 'redirect',
   liveDelivery: 'redirect',
