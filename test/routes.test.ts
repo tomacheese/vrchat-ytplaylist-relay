@@ -474,6 +474,37 @@ test('a segment that cannot be sent is still logged with its video and segment',
   }
 })
 
+test('an abandoned segment request is logged with its video and segment', async () => {
+  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const rebuild = Promise.withResolvers<'refused'>()
+  vi.mocked(rebuildLiveRelay).mockReturnValue(rebuild.promise)
+  try {
+    const controller = new AbortController()
+    const request = fetch(`${baseUrl}/live/abandoned01/seg3.ts`, {
+      signal: controller.signal,
+    })
+    await vi.waitFor(() => {
+      assert.ok(
+        vi
+          .mocked(rebuildLiveRelay)
+          .mock.calls.some(([, videoId]) => videoId === 'abandoned01')
+      )
+    })
+    controller.abort()
+    await assert.rejects(request, { name: 'AbortError' })
+    await vi.waitFor(() => {
+      const record = output.mock.calls
+        .map(([line]) => parseLogRecord(line as string))
+        .find((entry) => entry.event === 'http.request.aborted')
+      assert.equal(record?.video_id, 'abandoned01')
+      assert.equal(record.segment, 'seg3.ts')
+    })
+  } finally {
+    rebuild.resolve('refused')
+    output.mockRestore()
+  }
+})
+
 test('a failed relay request logs which video it was for', async () => {
   const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   try {

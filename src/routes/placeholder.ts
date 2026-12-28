@@ -13,6 +13,7 @@ export function placeholderRouter(config: AppConfig): Router {
   const router = Router()
 
   router.get('/placeholder/:sessionId/live.m3u8', (req, res) => {
+    Object.assign(res.locals, req.params)
     const playlist = sessionPlaylist(config, req.params.sessionId, req.ip ?? '')
     // A redirected player keeps polling this URL, so an unknown session must not loop it.
     if (playlist === null) {

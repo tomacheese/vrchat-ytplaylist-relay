@@ -108,6 +108,7 @@ export function createApp(config: AppConfig): Express {
           method: req.method,
           route: 'incomplete',
           viewer,
+          ...relayTarget(req, res),
           duration_ms: Math.round(performance.now() - startedAt),
         })
       })
