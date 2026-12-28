@@ -127,6 +127,7 @@ function startRelayWarmups(config: AppConfig): void {
           cookiesTimeoutMs: config.ytdlpCookiesTimeoutMs,
           timeoutMs: config.ytdlpTimeoutMs,
           cacheTtlMs: config.manifestCacheTtlMs,
+          vodCacheTtlMs: config.vodResolveCacheTtlMs,
           maxConcurrent: config.ytdlpMaxResolves,
           background: true,
         })

@@ -24,6 +24,8 @@ export interface AppConfig {
   ytdlpCookiesTimeoutMs: number
   /** Serve GET /:playlistId/manifest.json from the in-memory cache for this long (ms) without re-running yt-dlp. */
   manifestCacheTtlMs: number
+  /** How long a VOD resolution is reused; live ones use `manifestCacheTtlMs`. */
+  vodResolveCacheTtlMs: number
   /** How long (ms) to wait after a failed manifest fetch before a public request may retry. */
   manifestRetryDelayMs: number
   /**
@@ -312,6 +314,13 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       overrides.manifestCacheTtlMs ?? process.env.MANIFEST_CACHE_TTL_MS,
       300_000,
       0
+    ),
+    vodResolveCacheTtlMs: readInteger(
+      'VOD_RESOLVE_CACHE_TTL_MS',
+      overrides.vodResolveCacheTtlMs ?? process.env.VOD_RESOLVE_CACHE_TTL_MS,
+      10_800_000,
+      0,
+      21_600_000
     ),
     manifestRetryDelayMs: readInteger(
       'MANIFEST_RETRY_DELAY_MS',

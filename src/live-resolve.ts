@@ -41,6 +41,44 @@ interface CacheEntry {
  * Within the TTL yt-dlp is not re-run, limiting yt-dlp load from frequently hit positions in mixed modes.
  */
 const resolveCache = new Map<string, CacheEntry>()
+
+/** googlevideo URLs expire after 6 hours, so nothing older is ever worth keeping. */
+const MAX_CACHE_AGE_MS = 6 * 60 * 60_000
+const MAX_CACHE_ENTRIES = 200
+
+/** The cached resolution, unless it is older than the TTL for its kind. */
+function freshResolution(
+  videoId: string,
+  liveTtlMs: number,
+  vodTtlMs: number
+): ResolvedVideoInfo | null {
+  const cached = resolveCache.get(videoId)
+  if (cached === undefined) return null
+  const ttlMs = cached.info.isLive ? liveTtlMs : vodTtlMs
+  return Date.now() - cached.fetchedAt < ttlMs ? cached.info : null
+}
+
+/** Stores a resolution, dropping expired entries and then the oldest ones over the limit. */
+function cacheResolution(videoId: string, info: ResolvedVideoInfo): void {
+  const now = Date.now()
+  // Re-inserted so that the Map stays ordered oldest first.
+  resolveCache.delete(videoId)
+  resolveCache.set(videoId, { info, fetchedAt: now })
+  for (const [id, { fetchedAt }] of resolveCache) {
+    if (
+      resolveCache.size <= MAX_CACHE_ENTRIES &&
+      now - fetchedAt < MAX_CACHE_AGE_MS
+    ) {
+      break
+    }
+    resolveCache.delete(id)
+  }
+}
+
+/** Call when a resolved source URL stopped working, so that the next call runs yt-dlp again. */
+export function dropResolution(videoId: string): void {
+  resolveCache.delete(videoId)
+}
 interface Callers {
   /** One per caller; the run is given up once all of them answer false while it is queued. */
   interest: (() => boolean)[]
@@ -207,11 +245,13 @@ function extractDash(formats: unknown): DashSource | null {
  * Resolves videoId with yt-dlp (`-j`, `--no-playlist`) to get the live flag and the HLS master
  * manifest URL. Called wherever the live flag or the HLS manifest is needed.
  *
- * Repeated calls for one videoId within `cacheTtlMs` run yt-dlp once, except for a non-live video
+ * Repeated calls for one videoId within the TTL run yt-dlp once, except for a non-live video
  * with neither an HLS manifest nor DASH streams, which is not cached. If yt-dlp fails, the error
  * propagates and nothing is cached, so a transient error doesn't keep returning 502 for long. The
  * exceptions fail again without running yt-dlp: a removed or private video for 10 minutes, and for 3
  * a bot check or a timeout that a viewer (not only a background caller) was waiting on.
+ *
+ * The TTL is `cacheTtlMs` for a live stream and `vodCacheTtlMs` (default `cacheTtlMs`) otherwise.
  *
  * At most `maxConcurrent` runs happen at once; further calls wait. Pass `background` when no viewer
  * is waiting for the result, and `wanted` when the caller can stop waiting: a queued run that no
@@ -221,15 +261,18 @@ export async function resolveVideoInfo(
   videoId: string,
   options: RunYtdlpOptions & {
     cacheTtlMs: number
+    vodCacheTtlMs?: number
     maxConcurrent: number
     background?: boolean
     wanted?: () => boolean
   }
 ): Promise<ResolvedVideoInfo> {
-  const cached = resolveCache.get(videoId)
-  if (cached && Date.now() - cached.fetchedAt < options.cacheTtlMs) {
-    return cached.info
-  }
+  const cached = freshResolution(
+    videoId,
+    options.cacheTtlMs,
+    options.vodCacheTtlMs ?? options.cacheTtlMs
+  )
+  if (cached) return cached
 
   const held = heldFailures.get(videoId)
   if (held && Date.now() < held.until) throw held.error
@@ -283,7 +326,7 @@ export async function resolveVideoInfo(
     }
     // A later run may get one: yt-dlp can succeed without any format the relay can serve.
     if (dash || isLive || info.hlsMasterManifestUrl !== null) {
-      resolveCache.set(videoId, { info, fetchedAt: Date.now() })
+      cacheResolution(videoId, info)
     } else {
       resolveCache.delete(videoId)
     }
@@ -321,10 +364,10 @@ export function isVideoUnplayable(videoId: string): boolean {
 /** Whether `resolveVideoInfo` would answer from its cache without running yt-dlp. */
 export function hasFreshResolution(
   videoId: string,
-  cacheTtlMs: number
+  liveTtlMs: number,
+  vodTtlMs: number
 ): boolean {
-  const cached = resolveCache.get(videoId)
-  return cached !== undefined && Date.now() - cached.fetchedAt < cacheTtlMs
+  return freshResolution(videoId, liveTtlMs, vodTtlMs) !== null
 }
 
 /** Whether `resolveVideoInfo` would fail with an earlier error without running yt-dlp. */

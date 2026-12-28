@@ -576,7 +576,11 @@ export function recentlyFailed(config: AppConfig, videoId: string): boolean {
     failed !== null &&
     !isRejected(videoId) &&
     (failed.notice === 'failure' ||
-      !hasFreshResolution(videoId, config.manifestCacheTtlMs))
+      !hasFreshResolution(
+        videoId,
+        config.manifestCacheTtlMs,
+        config.vodResolveCacheTtlMs
+      ))
   )
 }
 
@@ -828,7 +832,14 @@ export async function choosePlaceholder(
 ): Promise<string | null> {
   // Attached before any early return: a joining request never awaits its resolution otherwise.
   resolution.catch(() => undefined)
-  if (!mediaReady || hasFreshResolution(videoId, config.manifestCacheTtlMs)) {
+  if (
+    !mediaReady ||
+    hasFreshResolution(
+      videoId,
+      config.manifestCacheTtlMs,
+      config.vodResolveCacheTtlMs
+    )
+  ) {
     return null
   }
   const pending = joinPending(videoId, ip)

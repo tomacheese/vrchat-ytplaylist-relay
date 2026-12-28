@@ -43,6 +43,7 @@ test.skipIf(!shouldRun)(
       ytdlpCookiesFile: null,
       ytdlpCookiesTimeoutMs: 35_000,
       manifestCacheTtlMs: 300_000,
+      vodResolveCacheTtlMs: 300_000,
       manifestRetryDelayMs: 30_000,
       vodDelivery: 'redirect',
       liveDelivery: 'proxy',

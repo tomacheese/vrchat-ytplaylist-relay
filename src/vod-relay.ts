@@ -5,6 +5,7 @@ import type { AppConfig } from './config'
 import { DASH_HEAD_BYTES, parseDashIndex } from './dash'
 import type { DashSource } from './dash'
 import { attr, fetchAvc1Master, toHttpsUrl } from './hls-filter'
+import { dropResolution } from './live-resolve'
 import { logger } from './logger'
 import { recordRelay } from './relay-history'
 import { padContinuity } from './ts-continuity'
@@ -172,6 +173,11 @@ async function fetchBuffer(
     throw new Error(`HTTP ${String(res.status)} fetching ${url}`)
   }
   return Buffer.from(await res.arrayBuffer())
+}
+
+/** Whether a source URL fetch was refused, which the same URL will keep doing. */
+function isExpiredSourceError(err: unknown): boolean {
+  return /^HTTP 4\d\d /.test((err as Error).message)
 }
 
 /** Runs ffmpeg; resolves on success, rejects on failure or timeout. */
@@ -534,10 +540,8 @@ export async function ensureVodSegment(
       error: err instanceof Error ? err : new Error(String(err)),
     })
     // An expired source URL (403/410 etc.) won't recover on later requests; tear down so it can be re-created (URL re-resolved).
-    if (
-      /^HTTP 4\d\d /.test((err as Error).message) &&
-      vods.get(videoId) === state
-    ) {
+    if (isExpiredSourceError(err) && vods.get(videoId) === state) {
+      dropResolution(videoId)
       stopVodRelay(videoId).catch((error: unknown) => {
         logger.warn(
           'relay.vod.cleanup.failed',
@@ -662,6 +666,7 @@ export async function ensureVodRelay(
       lastAccessedAt: Date.now(),
     }
   } catch (err) {
+    if (isExpiredSourceError(err)) dropResolution(videoId)
     logger.error(
       'relay.vod.preparation.failed',
       'Failed to prepare VOD relay',
